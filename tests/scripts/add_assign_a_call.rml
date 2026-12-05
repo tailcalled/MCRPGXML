@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: x=15 y=15 z=-5
-// todo: `x += f()` adds to what `f` made of `x`
 component add_assign_a_call() {
     <record/>
     pub state x: int = 5;

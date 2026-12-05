@@ -3,7 +3,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: t=59 n=2
-// todo: `restarting` does nothing for a function that never waits, and the call is recursive
 component restarting_stops_what_it_waits_for() {
     <record/>
     pub state t: int = 0;

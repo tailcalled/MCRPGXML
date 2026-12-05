@@ -13,7 +13,7 @@
 
 use super::Compiler;
 use super::Unsup;
-use super::ir::{Emitter, Num};
+use super::flow::Num;
 use super::names;
 use super::retry::{self, Part};
 use crate::datapack::Function;
@@ -66,7 +66,7 @@ impl Compiler<'_> {
             let Some((_, at)) = self.containers_of(&p).into_iter().find(|(q, _)| *q == p) else {
                 continue;
             };
-            let ir = match self.value_ir(&v, Num::Bool, span) {
+            let ir = match self.value_fn(&v, Num::Bool, span) {
                 Ok(ir) => ir,
                 Err(u) => {
                     self.unwatchable(span, &u);
@@ -161,14 +161,14 @@ impl Compiler<'_> {
                 q.0.last().map_or("", String::as_str)
             ));
             f.cmd(cmd::score_set(&h.name, &h.obj, 0));
-            match ir.as_const() {
+            match ir.konst() {
                 Some(1..) => {
                     f.cmd(cmd::score_set(&h.name, &h.obj, 1));
                 }
                 Some(_) => {}
                 None => {
-                    let mut em = Emitter::new(&names).calling(&fp, std::iter::once(&ir));
-                    let c = em.cond(&mut f, &ir);
+                    let mut base = 0;
+                    let c = self.value_cond(&fp, &mut f, &ir, &mut base);
                     f.cmd(cmd::when(&c, &cmd::score_set(&h.name, &h.obj, 1)));
                 }
             }

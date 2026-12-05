@@ -10,7 +10,6 @@
 // run: 8 bo answer No
 // ticks: 12
 // expect: t=212
-// todo: the answer isn't shown like a spoken line
 component question_without_a_lock() {
     <record/>
     pub state t: int = 0;

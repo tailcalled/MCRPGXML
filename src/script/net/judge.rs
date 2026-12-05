@@ -179,7 +179,10 @@ pub fn loaded(ck: &Checked, ex: &Expansion<'_>, c: &Compiled, rolls: Rolls) -> S
     for p in PLAYERS {
         s.join(p);
     }
-    s.first_load("m:load");
+    // Loaded with its chunks there (as `/reload` does): on a world's very first load the game's
+    // selectors find no frame (minecraft-tech.md), which the reference doesn't model (docs/
+    // BACKLOG.md, "Calls started on a world's very first load").
+    s.call("m:load", None);
     s
 }
 
@@ -200,6 +203,12 @@ pub fn done(base: &Sim, case: &Case) -> (Story, Sim) {
                     let at = fn_path(&crate::reference::path(&case.inst));
                     let who = r.who.filter(|p| !s.left.contains(p));
                     s.call(&format!("m:{at}/{f}"), who);
+                    // A call from outside (a click, a handler) runs the calls that became ready
+                    // once it is done, as the reference's `call` does; the function itself
+                    // doesn't, since it is also called from inside other calls.
+                    if s.functions.contains_key("m:sys/frame/drain") {
+                        s.call("m:sys/frame/drain", None);
+                    }
                 }
                 Act::Leave => s.leave(r.who.unwrap()),
                 Act::Answer(a) => {

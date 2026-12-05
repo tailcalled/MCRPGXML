@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: t=123
-// todo: they are checked in the order of their names (`when-2` before `when`)
 component watchers_in_source_order() {
     <record/>
     pub state t: int = 0;

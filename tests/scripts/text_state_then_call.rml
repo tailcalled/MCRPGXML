@@ -4,7 +4,6 @@
 // expect: n=2
 // says: alex: 1 2 2
 // says: bo: 1 2 2
-// todo: a state in a text is read when the line is sent, after the calls in it
 component text_state_then_call() {
     <record/>
     pub state n: int = 1;

@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: q=-1 r=49
-// todo: `100 * remainder` overflows past that (the "two ×10 steps" docs/EXPANSION.md, "Numbers", leaves for later)
 component real_divided_by_a_large_number() {
     <record/>
     pub state t: int = 400000;

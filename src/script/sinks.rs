@@ -33,7 +33,8 @@
 use std::collections::BTreeMap;
 
 use super::Compiler;
-use super::ir::{Emitter, Ir, Num};
+use super::flow::Num;
+use super::flow::value::ValFn;
 use super::names::{self, Holder};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::{Instance, Kind, Path, Role, Value};
@@ -51,13 +52,13 @@ use crate::world::{BlockPos, Entity, ItemStack};
 pub struct Looks {
     pub decisions: Decisions,
     /// Per decision, its conditions in order.
-    pub conds: Vec<Vec<Ir>>,
+    pub conds: Vec<Vec<ValFn>>,
     /// How many looks.
     pub count: usize,
     /// The look of the initial world.
     pub initial: usize,
     /// The runtime numbers shown (macro argument `n<k>`).
-    pub numbers: Vec<Ir>,
+    pub numbers: Vec<ValFn>,
 }
 
 impl Looks {
@@ -362,7 +363,7 @@ impl<'a> Compiler<'a> {
         for dec in &d.list {
             let mut cs = Vec::new();
             for c in &dec.conds {
-                match self.value_ir(c, Num::Bool, span) {
+                match self.value_fn(c, Num::Bool, span) {
                     Ok(ir) => cs.push(ir),
                     Err(u) => {
                         unwatched(self, u);
@@ -374,7 +375,7 @@ impl<'a> Compiler<'a> {
         }
         let mut numbers = Vec::new();
         for n in &d.numbers {
-            match self.value_ir(n, Num::Int, span) {
+            match self.value_fn(n, Num::Int, span) {
                 Ok(ir) => numbers.push(ir),
                 Err(u) => {
                     unwatched(self, u);
@@ -393,25 +394,23 @@ impl<'a> Compiler<'a> {
     }
 
     /// Commands computing the look the state gives now into `into`.
-    pub(super) fn emit_look(&self, f: &mut Function, looks: &Looks, into: &Holder) {
+    pub(super) fn emit_look(&mut self, f: &mut Function, looks: &Looks, into: &Holder) {
         f.cmd(cmd::score_set(&into.name, &into.obj, 0));
-        let mut em = Emitter::new(&self.names).calling(
-            into.name.trim_start_matches('#'),
-            looks.conds.iter().flatten(),
-        );
+        let host = into.name.trim_start_matches('#').to_string();
+        let mut base = 0;
         let radices = looks.decisions.radices();
         for (i, (conds, radix)) in looks.conds.iter().zip(radices).enumerate() {
             let d = self.names.sys(&format!("look{i}"));
             f.cmd(cmd::score_set(&d.name, &d.obj, conds.len() as i32));
             for (k, c) in conds.iter().enumerate().rev() {
                 let set = cmd::score_set(&d.name, &d.obj, k as i32);
-                match c.as_const() {
+                match c.konst() {
                     Some(1..) => {
                         f.cmd(set);
                     }
                     Some(_) => {}
                     None => {
-                        let cond = em.cond(f, c);
+                        let cond = self.value_cond(&host, f, c, &mut base);
                         f.cmd(cmd::when(&cond, &set));
                     }
                 }
@@ -502,7 +501,7 @@ impl<'a> Compiler<'a> {
         for i in 0..self.sink_targets.len() {
             let t = self.sink_targets[i].clone();
             let update = self.t_fn(&t, "rupdate");
-            let reads: Vec<Ir> = t
+            let reads: Vec<ValFn> = t
                 .looks
                 .conds
                 .iter()
@@ -510,7 +509,7 @@ impl<'a> Compiler<'a> {
                 .chain(&t.looks.numbers)
                 .cloned()
                 .collect();
-            let reads: Vec<&Ir> = reads.iter().collect();
+            let reads: Vec<&ValFn> = reads.iter().collect();
             self.watch(&update, &reads, t.span);
             if !t.anchors.is_empty() || matches!(t.kind, Written::Sign(_)) {
                 let pending = self.t_hold(&t, "rpending");
@@ -879,10 +878,8 @@ impl<'a> Compiler<'a> {
                 "Re-applied ({loc}): the look the state gives; written when it changes."
             ));
             self.emit_look(&mut f, &t.looks, &want);
-            let mut em = Emitter::new(&self.names).calling(
-                &format!("{}.n", want.name.trim_start_matches('#')),
-                t.looks.numbers.iter(),
-            );
+            let host = format!("{}.n", want.name.trim_start_matches('#'));
+            let mut base = 0;
             let mut same = vec![cmd::compare(
                 &want.name,
                 &want.obj,
@@ -895,7 +892,7 @@ impl<'a> Compiler<'a> {
                     self.t_hold(&t, &format!("rn{k}")),
                     self.t_hold(&t, &format!("rs{k}")),
                 );
-                em.store(&mut f, ir, &n);
+                self.value_store(&host, &mut f, ir, &n, &mut base);
                 same.push(cmd::compare(&n.name, &n.obj, "=", &s.name, &s.obj));
             }
             f.cmd(cmd::when(&same.join(" "), &cmd::return_value(1)));

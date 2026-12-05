@@ -20,7 +20,8 @@
 //! ([`Compiler::spawn_near`]).
 
 use super::entities::Place;
-use super::ir::{Emitter, Ir, Num};
+use super::flow::Num;
+use super::flow::value::ValFn;
 use super::names;
 use super::{Compiler, Unsup};
 use crate::datapack::Function;
@@ -428,7 +429,7 @@ impl<'a> Compiler<'a> {
         built: &'a Instance,
         span: Span,
     ) -> Result<(), Unsup> {
-        let mut jobs: Vec<(Vec<Ir>, &'a Instance)> = Vec::new();
+        let mut jobs: Vec<(Vec<(bool, Value)>, &'a Instance)> = Vec::new();
         self.spawn_jobs(built, &mut Vec::new(), &mut jobs)?;
         if jobs.is_empty() {
             return Err(Unsup::new(
@@ -463,12 +464,10 @@ impl<'a> Compiler<'a> {
             g.cmd(here);
             g.cmd(cmd::return_value(1));
             self.emit_fn(gate.clone(), g);
-            let mut em = Emitter::new(&self.names);
-            let all = conds
-                .into_iter()
-                .reduce(|a, b| Ir::And(Box::new(a), Box::new(b)))
-                .unwrap_or(Ir::bool(true));
-            let c = em.cond(f, &all);
+            let refs: Vec<(bool, &Value)> = conds.iter().map(|(n, v)| (*n, v)).collect();
+            let all = self.conds_fn(&refs, span)?;
+            let mut base = 0;
+            let c = self.value_cond(&format!("{names_base}.near{}", i + 1), f, &all, &mut base);
             f.cmd(cmd::when(&c, &cmd::call(&gate.to_string())));
         }
         Ok(())
@@ -479,24 +478,26 @@ impl<'a> Compiler<'a> {
     fn spawn_jobs(
         &mut self,
         n: &'a Instance,
-        conds: &mut Vec<Ir>,
-        out: &mut Vec<(Vec<Ir>, &'a Instance)>,
+        conds: &mut Vec<(bool, Value)>,
+        out: &mut Vec<(Vec<(bool, Value)>, &'a Instance)>,
     ) -> Result<(), Unsup> {
         match &n.kind {
             Kind::Switch => {
                 // Each case under "it holds, and none before it did".
-                let mut before: Vec<Ir> = Vec::new();
+                let mut before: Vec<Value> = Vec::new();
                 for case in &n.children {
                     let c = match &case.kind {
                         Kind::Case { cond: Some(v) } => {
-                            Some(self.value_ir(v, Num::Bool, case.span)?)
+                            // Checked here: an error now rather than at the call.
+                            self.value_fn(v, Num::Bool, case.span)?;
+                            Some(v.clone())
                         }
                         _ => None,
                     };
                     let mark = conds.len();
-                    conds.extend(before.iter().map(|b| super::ir::not(b.clone())));
+                    conds.extend(before.iter().map(|b| (true, b.clone())));
                     if let Some(c) = &c {
-                        conds.push(c.clone());
+                        conds.push((false, c.clone()));
                     }
                     self.spawn_jobs(case, conds, out)?;
                     conds.truncate(mark);
@@ -568,7 +569,7 @@ impl Compiler<'_> {
             let mut ok = true;
             for case in &sw.children {
                 match &case.kind {
-                    Kind::Case { cond: Some(v) } => match self.value_ir(v, Num::Bool, case.span) {
+                    Kind::Case { cond: Some(v) } => match self.value_fn(v, Num::Bool, case.span) {
                         Ok(ir) => conds.push(Some(ir)),
                         Err(_) => {
                             ok = false;
@@ -581,20 +582,26 @@ impl Compiler<'_> {
             if !ok {
                 continue;
             }
-            let irs: Vec<&Ir> = conds.iter().flatten().collect();
+            let irs: Vec<&ValFn> = conds.iter().flatten().collect();
             // Only conditions that can be followed: anything else (a draw at random) is
             // decided at the call, and its mobs stay.
-            let Ok(sources) = self.observe(irs.iter().copied(), sw.span) else {
+            let mut sources = std::collections::BTreeSet::new();
+            let mut followed = true;
+            for v in &irs {
+                match self.value_sources(v, sw.span) {
+                    Ok(s) => sources.extend(s),
+                    Err(_) => followed = false,
+                }
+            }
+            if !followed {
                 continue;
-            };
+            }
             if sources.is_empty() {
                 continue;
             }
             let update = self.spawned_update(&sw.path);
             let guard = match irs.as_slice() {
-                [c] if sources.contains(&super::sources::Source::Items) => {
-                    super::when::poll_guard(&self.names, c)
-                }
+                [c] if sources.contains(&super::sources::Source::Items) => self.poll_guard(c),
                 _ => None,
             };
             self.watch_sources(&update, &sources, guard);
@@ -672,16 +679,16 @@ impl Compiler<'_> {
                 "The `{{% if %}}` ({loc}) in an element scripts spawn: which case holds now; the mobs made under the others go."
             ));
             f.cmd(cmd::score_set(&want.name, &want.obj, none));
-            let mut em = Emitter::new(&names).calling(&fp, conds.iter().flatten());
+            let mut base = 0;
             for (k, c) in conds.iter().enumerate().rev() {
                 let set = cmd::score_set(&want.name, &want.obj, k as i32);
-                match c.as_ref().map(|c| (c.as_const(), c)) {
+                match c.as_ref().map(|c| (c.konst(), c)) {
                     None | Some((Some(1..), _)) => {
                         f.cmd(set);
                     }
                     Some((Some(_), _)) => {}
                     Some((None, c)) => {
-                        let cond = em.cond(&mut f, c);
+                        let cond = self.value_cond(&fp, &mut f, c, &mut base);
                         f.cmd(cmd::when(&cond, &set));
                     }
                 }

@@ -33,7 +33,10 @@
 //! value with no initial value (a function call, a `for` member's) starts from what it is at
 //! the first load, so it doesn't run then.
 
-use super::ir::{Emitter, Ir, Num};
+use std::collections::BTreeSet;
+
+use super::flow::Num;
+use super::flow::value::ValFn;
 use super::names::{self, Holder};
 use super::{Compiler, MemberRef, UnitKey};
 use crate::datapack::{Function, ResourceId};
@@ -49,7 +52,7 @@ pub struct When {
     pub last: Holder,
     pub check: ResourceId,
     pub rise: ResourceId,
-    pub cond: Ir,
+    pub cond: ValFn,
     /// `when value changes`: the block runs on every change; `Some(init)` is the value's
     /// initial value when it has one (else the value at the first load counts as it).
     pub changes: Option<Option<i32>>,
@@ -63,37 +66,6 @@ pub fn segment(n: usize) -> String {
     } else {
         format!("when-{}", n + 1)
     }
-}
-
-/// The leading conjuncts of `c` (`a && b && ...`) that read only scores: a polled check
-/// runs only while they hold (`execute if <guard> run ...`), which costs one condition
-/// instead of the whole check while, say, a quest step isn't active.
-pub fn poll_guard(names: &names::Names, c: &Ir) -> Option<String> {
-    fn conjuncts<'i>(c: &'i Ir, out: &mut Vec<&'i Ir>) {
-        match c {
-            Ir::And(a, b) => {
-                conjuncts(a, out);
-                conjuncts(b, out);
-            }
-            c => out.push(c),
-        }
-    }
-    let mut cs = Vec::new();
-    conjuncts(c, &mut cs);
-    let mut parts = Vec::new();
-    for x in cs {
-        if super::poll::reads_items(x) || x.has_call() {
-            break;
-        }
-        let mut f = Function::new();
-        let mut em = Emitter::new(names);
-        let cond = em.cond(&mut f, x);
-        if !f.is_empty() {
-            break;
-        }
-        parts.push(cond);
-    }
-    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 impl<'a> Compiler<'a> {
@@ -142,31 +114,29 @@ impl<'a> Compiler<'a> {
                         continue;
                     };
                     plain += 1;
+                    let mut named = BTreeSet::new();
+                    self.named_reads(&inst, file, &[], &w.cond, &mut named, 0);
                     if w.changes.is_some() {
                         let span = w.cond.span;
-                        let cond = match self.value_rval(&v, span) {
-                            Ok(super::lower::RVal::Num(ir)) => Ok(ir),
-                            Ok(_) => Err(super::Unsup::new(span, format!("the value `{v}`"))),
-                            Err(u) => Err(u),
-                        };
+                        let cond = self.value_fn_any(&v, span);
                         // Its initial value, as the initial world shows it.
-                        let init = cond.as_ref().ok().and_then(|ir| {
+                        let init = cond.as_ref().ok().and_then(|c| {
+                            let num = c.num;
                             let iv = v.residual().eval(&|r| self.initial.lookup(r))?;
-                            self.value_ir(&iv, ir.num(), span).ok()?.as_const()
+                            self.value_fn(&iv, num, span).ok()?.konst()
                         });
-                        self.add_when(&at, i, &seg, Vec::new(), cond, w, Some(init));
+                        self.add_when(&at, i, &seg, Vec::new(), cond, w, Some(init), named);
                     } else {
-                        let cond = self.value_ir(&v, Num::Bool, w.cond.span);
-                        self.add_when(&at, i, &seg, Vec::new(), cond, w, None);
+                        let cond = self.value_fn(&v, Num::Bool, w.cond.span);
+                        self.add_when(&at, i, &seg, Vec::new(), cond, w, None, named);
                     }
                     continue;
                 };
                 // `for s in parts.children { when ... }`: one block per element.
-                let lx0 = super::lower::Lx {
+                let lx0 = super::flow::Lx {
                     inst: &inst,
                     file,
                     scope: &[],
-                    unit: None,
                 };
                 let Some(elems) = self.elements_of(&lx0, &fw.iter) else {
                     self.warn(
@@ -177,20 +147,16 @@ impl<'a> Compiler<'a> {
                     continue;
                 };
                 for (k, e) in elems.into_iter().enumerate() {
-                    let scope = vec![(fw.var.name.clone(), super::lower::Local::Elem(e.clone()))];
-                    let lx = super::lower::Lx {
-                        inst: &inst,
-                        file,
-                        scope: &scope,
-                        unit: None,
+                    let scope = vec![(fw.var.name.clone(), super::flow::Local::Elem(e.clone()))];
+                    let (num, changes) = match w.changes {
+                        Some(_) => (None, Some(None)),
+                        None => (Some(Num::Bool), None),
                     };
-                    let cond = self.num(&lx, &w.cond);
-                    let (cond, changes) = match w.changes {
-                        Some(_) => (cond, Some(None)),
-                        None => (cond.map(|c| super::ir::coerce(c, Num::Bool)), None),
-                    };
+                    let mut named = BTreeSet::new();
+                    self.named_reads(&inst, file, &scope, &w.cond, &mut named, 0);
+                    let cond = self.expr_fn(&inst, file, scope, &w.cond, num);
                     let seg = format!("{seg}.e{}", k + 1);
-                    self.add_when(&inst, i, &seg, vec![e], cond, w, changes);
+                    self.add_when(&inst, i, &seg, vec![e], cond, w, changes, named);
                 }
             }
         }
@@ -203,15 +169,16 @@ impl<'a> Compiler<'a> {
         i: usize,
         seg: &str,
         elems: Vec<Path>,
-        cond: Result<Ir, super::Unsup>,
+        cond: Result<ValFn, super::Unsup>,
         w: &ast::WhenDecl,
         changes: Option<Option<i32>>,
+        named: BTreeSet<Holder>,
     ) {
         let cond = match cond {
             // Never true (`s is ref step && ...` for an element that isn't a step): no block.
-            Ok(c) if c.as_const() == Some(0) && changes.is_none() => return,
+            Ok(c) if c.konst() == Some(0) && changes.is_none() => return,
             // A `changes` value known when compiled never changes.
-            Ok(c) if c.as_const().is_some() && changes.is_some() => return,
+            Ok(c) if c.konst().is_some() && changes.is_some() => return,
             Ok(c) => c,
             Err(u) => {
                 self.unwatchable(w.cond.span, &u);
@@ -224,12 +191,37 @@ impl<'a> Compiler<'a> {
         if !self.watch(&check, &[&cond], w.cond.span) {
             return;
         }
+        // It reads every state its value names, on both sides of an `if` too (docs/proposals/
+        // script-ir.md, "Rulings"): what expansion decided away still wakes it.
+        let mut sources: BTreeSet<Holder> = named;
+        if let Ok(s) = self.value_sources(&cond, w.cond.span) {
+            for x in s {
+                if let super::sources::Source::Score(h) = x {
+                    sources.insert(h);
+                }
+            }
+        }
+        for h in &sources {
+            let ws = self.watchers.entry(h.clone()).or_default();
+            if !ws.contains(&check) {
+                ws.push(check.clone());
+            }
+        }
+        let key = UnitKey {
+            inst: inst.clone(),
+            member: MemberRef::When(i),
+            elems,
+        };
+        // A store to what it reads wakes its block in place ([`super::flow::link`]).
+        for h in sources {
+            let ws = self.when_watch.entry(h).or_default();
+            if !ws.contains(&key) {
+                ws.push(key.clone());
+            }
+        }
+        self.unit(&key);
         self.when_list.push(When {
-            key: UnitKey {
-                inst: inst.clone(),
-                member: MemberRef::When(i),
-                elems,
-            },
+            key,
             last: self.names.progress(inst, seg),
             check,
             rise,
@@ -237,6 +229,114 @@ impl<'a> Compiler<'a> {
             changes,
             span: w.kw,
         });
+    }
+
+    /// The states a `when` value names in its source (its own, other components' `pub state`, what
+    /// its params, `let`s and pure functions read), whichever side of an `if` they are on.
+    #[allow(clippy::too_many_arguments)]
+    fn named_reads(
+        &mut self,
+        inst: &Path,
+        file: crate::syntax::source::FileId,
+        scope: &[(String, super::flow::Local)],
+        e: &ast::Expr,
+        out: &mut BTreeSet<Holder>,
+        depth: u32,
+    ) {
+        use crate::check::NameRef;
+        use crate::syntax::ast::{ExprKind, StrPart};
+        if depth > 16 {
+            return;
+        }
+        let name = self.ck.table(file).names.get(&e.id).cloned();
+        let lx = super::flow::Lx { inst, file, scope };
+        match &e.kind {
+            ExprKind::Name(_) => match name {
+                Some(NameRef::State(c, s)) => {
+                    if let Ok((h, _)) = self.state_holder(inst, c, &s, e.span) {
+                        out.insert(h);
+                    }
+                }
+                Some(NameRef::Param(_, p)) => {
+                    let v = self
+                        .tree
+                        .node(inst)
+                        .and_then(|n| n.attr(&p))
+                        .map(|a| a.value.clone());
+                    if let Some(v @ crate::expand::Value::Runtime(_)) = v
+                        && let Ok(f) = self.value_fn_any(&v, e.span)
+                        && let Ok(s) = self.value_sources(&f, e.span)
+                    {
+                        for x in s {
+                            if let super::sources::Source::Score(h) = x {
+                                out.insert(h);
+                            }
+                        }
+                    }
+                }
+                Some(NameRef::Let(c, n)) => {
+                    if let Some(l) = crate::check::let_decl(self.ck, c, &n) {
+                        let f = self.ck.env.comp(c).file;
+                        self.named_reads(inst, f, &[], &l.value, out, depth + 1);
+                    }
+                }
+                _ => {}
+            },
+            ExprKind::Member(base, _) => match (name, self.elem_of(&lx, base)) {
+                (Some(NameRef::State(c, s)), Ok(p)) => {
+                    if let Ok((h, _)) = self.state_holder(&p, c, &s, e.span) {
+                        out.insert(h);
+                    }
+                }
+                (Some(NameRef::Let(c, n)), Ok(p)) => {
+                    if let Some(l) = crate::check::let_decl(self.ck, c, &n) {
+                        let f = self.ck.env.comp(c).file;
+                        self.named_reads(&p, f, &[], &l.value, out, depth + 1);
+                    }
+                }
+                _ => self.named_reads(inst, file, scope, base, out, depth + 1),
+            },
+            ExprKind::Call(callee, args) => {
+                for a in args {
+                    self.named_reads(inst, file, scope, &a.value, out, depth + 1);
+                }
+                if let Some(info) = self.ck.table(file).calls.get(&e.id).cloned()
+                    && let Ok((key, _)) = self.user_call_key(&lx, callee, args, &info)
+                    && let Ok(deps) = self.fn_sources(&key, e.span)
+                {
+                    for x in deps.iter() {
+                        if let super::sources::Source::Score(h) = x {
+                            out.insert(h.clone());
+                        }
+                    }
+                }
+            }
+            ExprKind::Str(s) => {
+                for p in &s.parts {
+                    if let StrPart::Expr(x) = p {
+                        self.named_reads(inst, file, scope, x, out, depth + 1);
+                    }
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) | ExprKind::Is(x, _) => {
+                self.named_reads(inst, file, scope, x, out, depth + 1);
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } => {
+                self.named_reads(inst, file, scope, a, out, depth + 1);
+                self.named_reads(inst, file, scope, b, out, depth + 1);
+            }
+            ExprKind::If(c, a, b) => {
+                for x in [c, a, b] {
+                    self.named_reads(inst, file, scope, x, out, depth + 1);
+                }
+            }
+            ExprKind::List(xs) | ExprKind::Choice(xs) => {
+                for x in xs {
+                    self.named_reads(inst, file, scope, x, out, depth + 1);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The check and rise functions of every `when` block, and the load lines (the
@@ -257,17 +357,21 @@ impl<'a> Compiler<'a> {
                 Some(Some(init)) => {
                     load.cmd(cmd::score_init(&w.last.name, &w.last.obj, init));
                 }
-                // No initial value: what it is at the first load.
+                // No initial value: what it is at the first load (computed in a function of its
+                // own, only then).
                 Some(None) => {
-                    let mut em = Emitter::new(&names).calling(&w.check.path, [&w.cond]);
-                    let v = em.eval(&mut load, &w.cond);
-                    let line = match v {
-                        super::ir::Opnd::Const(c) => cmd::score_set(&w.last.name, &w.last.obj, c),
-                        super::ir::Opnd::Score(t) => {
-                            cmd::score_op(&w.last.name, &w.last.obj, "=", &t.name, &t.obj)
-                        }
-                    };
-                    load.cmd(cmd::when(&cmd::unset(&w.last.name, &w.last.obj), &line));
+                    let path = format!("{}.init", w.check.path);
+                    let mut g = Function::new();
+                    g.comment("`when ... changes`: the value at the first load.");
+                    let mut base = 0;
+                    self.value_store(&path, &mut g, &w.cond, &w.last, &mut base);
+                    g.cmd(cmd::return_value(1));
+                    let id = names.id(&path);
+                    self.emit_fn(id.clone(), g);
+                    load.cmd(cmd::when(
+                        &cmd::unset(&w.last.name, &w.last.obj),
+                        &cmd::call(&id.to_string()),
+                    ));
                 }
             }
         }
@@ -285,14 +389,14 @@ impl<'a> Compiler<'a> {
             f.comment(&format!(
                 "`when` ({loc}): called when what it reads changes; runs the block when the value turns true."
             ));
-            match w.cond.as_const() {
+            match w.cond.konst() {
                 Some(0) => {}
                 Some(_) => {
                     f.cmd(cmd::return_run(&cmd::call(&rise.to_string())));
                 }
                 None => {
-                    let mut em = Emitter::new(&names).calling(&w.check.path, [&w.cond]);
-                    let c = em.cond(&mut f, &w.cond);
+                    let mut base = 0;
+                    let c = self.value_cond(&w.check.path, &mut f, &w.cond, &mut base);
                     f.cmd(cmd::when(
                         &c,
                         &cmd::return_run(&cmd::call(&rise.to_string())),
@@ -329,15 +433,9 @@ impl<'a> Compiler<'a> {
         f.comment(&format!(
             "`when ... changes` ({loc}): called when what it reads changes; runs the block when the value differs from the last one."
         ));
-        let mut em = Emitter::new(names).calling(&w.check.path, [&w.cond]);
-        let now = match em.eval(&mut f, &w.cond) {
-            super::ir::Opnd::Score(h) => h,
-            super::ir::Opnd::Const(c) => {
-                let t = em.temp();
-                f.cmd(cmd::score_set(&t.name, &t.obj, c));
-                t
-            }
-        };
+        let now = names.var(&w.check.path, "now");
+        let mut base = 0;
+        self.value_store(&w.check.path, &mut f, &w.cond, &now, &mut base);
         let (l, o) = (&w.last.name, &w.last.obj);
         f.cmd(cmd::when(
             &cmd::compare(l, o, "=", &now.name, &now.obj),

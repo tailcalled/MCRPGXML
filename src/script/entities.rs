@@ -23,8 +23,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::events::Receiver;
-use super::ir::{Inv, Ir, Num, Seen};
-use super::lower::{Local, Lx};
+use super::flow::{Local, Lx};
+use super::flow::{Num, Opnd, Seen};
 use super::names::{self, Holder};
 use super::sources::Source;
 use super::{Compiler, HandlerInfo, Unsup};
@@ -49,6 +49,12 @@ pub const BOSSBAR_RADIUS: u32 = 48;
 pub const ENTITY_EVENTS: [&str; 4] = ["hurt", "death", "tick", "spawn"];
 /// Element events fired by players moving.
 pub const REGION_EVENTS: [&str; 2] = ["enter", "leave"];
+
+/// How `x.alive` is read: a score the runtime keeps (`#<element>.dead`), or a check of the world.
+pub enum Alive {
+    Dead(Holder),
+    Test(String, Seen),
+}
 
 /// How a script names an entity at runtime.
 #[derive(Clone, PartialEq, Debug)]
@@ -177,14 +183,11 @@ impl<'a> Compiler<'a> {
     }
 
     /// `@s`'s entity id (in a dispatch running as the entity).
-    pub fn eid_of_self(&self) -> Ir {
-        Ir::Score(
-            Holder {
-                name: "@s".into(),
-                obj: self.names.frame_obj("eid"),
-            },
-            Num::Int,
-        )
+    pub fn eid_of_self(&self) -> Opnd {
+        Opnd::Score(Holder {
+            name: "@s".into(),
+            obj: self.names.frame_obj("eid"),
+        })
     }
 
     fn tag_of(&self, p: &Path) -> String {
@@ -248,7 +251,7 @@ impl<'a> Compiler<'a> {
 
     /// The entity an expression names at runtime.
     pub fn ent_ref(&self, lx: &Lx<'_>, e: &Expr) -> Result<EntRef, Unsup> {
-        let e = super::lower::strip_opt(e);
+        let e = super::flow::expr::strip_opt(e);
         if let ExprKind::Name(n) = &e.kind {
             match lx
                 .scope
@@ -393,7 +396,8 @@ impl<'a> Compiler<'a> {
     // --- fields -------------------------------------------------------------------------------
 
     /// `x.health`: its health now, rounded down (0 when it isn't there).
-    pub fn health_ir(&self, r: &EntRef) -> Ir {
+    /// `x.health`: the query (its `execute` context and command) and how a change is noticed.
+    pub fn health_query(&self, r: &EntRef) -> (String, String, Seen) {
         let seen = match r {
             // The entity poll reads it every few ticks and announces a change.
             EntRef::One(p) => Seen::By(Source::Health(p.clone())),
@@ -401,30 +405,25 @@ impl<'a> Compiler<'a> {
                 Seen::Not(crate::check::fields::Unseen::OneOfMany("health"))
             }
         };
-        Ir::Inv(Box::new(Inv::Query {
-            context: self.ent_context(r),
-            command: cmd::health(),
-            seen,
-        }))
+        (self.ent_context(r), cmd::health(), seen)
     }
 
     /// `x.alive`: an element's only entity hasn't died (a score the death poll sets, so it
     /// holds while the entity's chunk is unloaded); one of many is there and not dying.
-    pub fn alive_ir(&mut self, r: &EntRef) -> Ir {
+    pub fn alive_read(&mut self, r: &EntRef) -> Alive {
         match r {
             EntRef::One(p) => {
                 self.ents.watched.insert(p.clone());
-                let h = self.names.progress(p, "dead");
-                super::ir::not(Ir::Score(h, Num::Bool))
+                Alive::Dead(self.names.progress(p, "dead"))
             }
-            EntRef::Many(..) | EntRef::Id(_) => Ir::Inv(Box::new(Inv::Test {
-                conds: format!(
+            EntRef::Many(..) | EntRef::Id(_) => Alive::Test(
+                format!(
                     "{} unless entity @s[tag={}]",
                     self.ent_context(r),
                     self.names.frame_tag("dead")
                 ),
-                seen: Seen::Not(crate::check::fields::Unseen::OneOfMany("alive")),
-            })),
+                Seen::Not(crate::check::fields::Unseen::OneOfMany("alive")),
+            ),
         }
     }
 
@@ -529,11 +528,11 @@ impl<'a> Compiler<'a> {
         ));
         // What the handlers may take after the element (check::events::builtin_values).
         let (own, values) = if attacked {
-            let mut v = vec![Ir::Score(self.names.sys("by"), Num::Int)];
+            let mut v = vec![(Opnd::Score(self.names.sys("by")), Num::Int)];
             if event == "hurt" {
-                v.push(Ir::Score(self.names.sys("hp_lost"), Num::Real));
+                v.push((Opnd::Score(self.names.sys("hp_lost")), Num::Real));
             }
-            (Some(Ir::Score(self.names.sys("ent_eid"), Num::Int)), v)
+            (Some(Opnd::Score(self.names.sys("ent_eid"))), v)
         } else if entity_event {
             (Some(self.eid_of_self()), Vec::new())
         } else {
@@ -1508,7 +1507,12 @@ fn box_args(min: [i32; 3], size: [i32; 3]) -> String {
 impl Compiler<'_> {
     /// `party.any(near: x, within: r, holding: item)`: a player within `r` blocks of `x` (holding
     /// the item in either hand).
-    pub fn any_near_ir(&self, place: &Place, r: u32, holding: Option<&cmd::ItemMatch>) -> Ir {
+    pub fn any_near(
+        &self,
+        place: &Place,
+        r: u32,
+        holding: Option<&cmd::ItemMatch>,
+    ) -> (String, Seen) {
         let at = self.place_context(place);
         let test = match holding {
             None => format!("{at} if entity {}", cmd::players_within(r)),
@@ -1518,10 +1522,7 @@ impl Compiler<'_> {
                 cmd::holds_item(&cmd::item_predicate(item))
             ),
         };
-        Ir::Inv(Box::new(Inv::Test {
-            conds: test,
-            seen: Seen::Not(crate::check::fields::Unseen::PartyAny),
-        }))
+        (test, Seen::Not(crate::check::fields::Unseen::PartyAny))
     }
 
     /// The objective holding the id of the room each player is in (docs/SCRIPT.md, "Room ids").
@@ -1562,7 +1563,7 @@ impl Compiler<'_> {
     /// The `execute` subcommands running as an entity known only at runtime (`by`, a param
     /// taking any entity), or `None` for anything else.
     pub fn runtime_ent_context(&self, lx: &Lx<'_>, e: &Expr) -> Option<String> {
-        let e = super::lower::strip_opt(e);
+        let e = super::flow::expr::strip_opt(e);
         let ExprKind::Name(n) = &e.kind else {
             return None;
         };

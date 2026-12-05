@@ -24,7 +24,7 @@
 //!   respawning, for a death).
 
 use super::events::Receiver;
-use super::ir::Ir;
+use super::flow::{Num, Opnd};
 use super::names::Names;
 use super::{Compiler, HandlerInfo};
 use crate::datapack::{Function, ResourceId};
@@ -96,7 +96,7 @@ impl<'a> Compiler<'a> {
                     .node(p)
                     .map(|n| n.span)
                     .unwrap_or(self.tree.root.span);
-                match self.receiver_call(&r, &[Ir::bool(first)], span) {
+                match self.receiver_call(&r, &[(Opnd::Const(i32::from(first)), Num::Bool)], span) {
                     Ok((key, args)) => {
                         f.comment(&format!("on join of <{p}>"));
                         self.start_unit(&names, &mut f, &key, &args, true);

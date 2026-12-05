@@ -1,0 +1,24 @@
+// A call of an `exclusive` block started on load is running: a second call, before the first
+// tick, is ignored.
+// run: 0 server go
+// ticks: 0
+// expect: t=1
+component exclusive_since_load() {
+    <record/>
+    pub state t: int = 0;
+    pub state p: int = 1;
+    pub fn mark(k: int) -> int {
+        t = 1 + k;
+        return k;
+    }
+    when true {
+        p -= 1;
+    }
+    exclusive when p changes {
+        mark(t);
+        wait 3t;
+    }
+    pub fn go() {
+        p = 1;
+    }
+}

@@ -13,7 +13,6 @@
 // says: bo:   [No]
 // says: bo: bo: Yes
 // says: bo: thanks
-// todo: the current compiler shows a question to one player only
 component question_first_player_leaves() {
     <record/>
     pub state t: int = 0;

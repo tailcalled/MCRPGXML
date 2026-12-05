@@ -1,0 +1,22 @@
+// A `when` that holds from the start begins on load; its `parallel` branches are ready then and run
+// once something drains: here a call from outside before the first tick.
+// run: 0 server go
+// ticks: 0
+// expect: fuel=1 n=1
+component parallel_on_load() {
+    <record/>
+    pub state fuel: int = 6;
+    pub state n: int = 0;
+    pub fn f() {
+        fuel = 1;
+    }
+    concurrent when true {
+        parallel {
+            f();
+        }
+        wait 5t;
+    }
+    pub fn go() {
+        n = 1;
+    }
+}

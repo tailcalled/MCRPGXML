@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use super::ir::{Emitter, Ir, Num};
+use super::flow::Num;
 use super::names::{self, Holder, Names};
 use super::retry::{self, Part};
 use super::{Compiler, Unsup};
@@ -135,10 +135,10 @@ impl<'a> Compiler<'a> {
         };
         // The block is one of what follows its state.
         let write = self.moving_fn(q, state, "write");
-        self.watchers
-            .entry(m.score.clone())
-            .or_default()
-            .insert(write);
+        let ws = self.watchers.entry(m.score.clone()).or_default();
+        if !ws.contains(&write) {
+            ws.push(write);
+        }
         self.moving.insert(q.clone(), m.clone());
         Some(m)
     }
@@ -170,7 +170,7 @@ impl<'a> Compiler<'a> {
                     .then(|| (a.value.clone(), a.span.unwrap_or(n.span)))
             });
             if let Some((v, span)) = value {
-                let ir = match self.value_ir(&v, Num::Bool, span) {
+                let ir = match self.value_fn(&v, Num::Bool, span) {
                     Ok(ir) => ir,
                     Err(u) => {
                         self.unwatchable(span, &u);
@@ -388,8 +388,8 @@ impl<'a> Compiler<'a> {
                     "{what} follows the state: if its value changed, the block and what follows it do."
                 ));
                 f.cmd(cmd::score_set(&now.name, &now.obj, 0));
-                let mut em = Emitter::new(&names).calling(&id.path, [&ir]);
-                let c = em.cond(&mut f, &ir);
+                let mut base = 0;
+                let c = self.value_cond(&id.path, &mut f, &ir, &mut base);
                 f.cmd(cmd::when(&c, &cmd::score_set(&now.name, &now.obj, 1)));
                 f.cmd(cmd::when(
                     &cmd::compare(&want.name, &want.obj, "=", &now.name, &now.obj),
@@ -407,11 +407,6 @@ impl<'a> Compiler<'a> {
             }
         }
         self.load.extend(&load);
-    }
-
-    /// `x.on` as a value.
-    pub fn moving_ir(&mut self, p: &Path, field: &str, span: Span) -> Result<Ir, Unsup> {
-        Ok(Ir::Score(self.moving_score(p, field, span)?, Num::Bool))
     }
 }
 

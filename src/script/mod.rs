@@ -18,10 +18,11 @@
 //!   entity events (`hurt`, `death`, `tick`, `spawn`) and players entering or leaving an
 //!   element (`enter`, `leave`) through polls ([`entities`]).
 //! - **Spawners** ([`spawners`]): zones where the datapack makes mobs, checked once a second.
-//! - **Statements** ([`stmt`]) compile in continuation-passing style: `wait`, dialogue
-//!   lines, `parallel` and calls of waiting functions split a function into pieces chained by
-//!   `return run function`; each call of a function that waits runs on a frame of its own
-//!   ([`frames`]: a marker entity holding its variables, player and resume point).
+//! - **Functions and values** ([`flow`]) go through an intermediate representation: blocks of
+//!   ops, built from the source left to right, analysed (liveness, the call graph) and printed
+//!   as functions chained by `return run function`. A wait ends a piece; each call of a
+//!   function that waits runs on a frame of its own ([`frames`]: a marker entity holding its
+//!   variables, player and resume point).
 //! - **Players and their items** ([`held`]): the `join` event, items used by right-click,
 //!   bound items; what reads inventories is checked after inventory changes ([`poll`]).
 //! - **Items**: `player.holds/has/count/take`, `party.has/count/take` lower to `execute if
@@ -41,16 +42,15 @@ pub mod doors;
 mod entities;
 #[cfg(test)]
 mod entity_tests;
-mod events;
-mod frames;
+pub mod events;
+pub mod flow;
+pub mod frames;
 pub mod held;
 #[cfg(test)]
 mod instance_tests;
-mod ir;
 #[cfg(test)]
 mod local_tests;
 mod locks;
-mod lower;
 pub mod moving;
 #[cfg(test)]
 mod moving_tests;
@@ -75,21 +75,19 @@ mod sink_tests;
 pub mod sinks;
 #[cfg(test)]
 mod source_tests;
-mod sources;
+pub mod sources;
 mod spawners;
 #[cfg(test)]
 mod static_tests;
-mod stmt;
 #[cfg(test)]
 mod tests;
-mod text;
 #[cfg(test)]
 mod text_tests;
 #[cfg(test)]
 mod timer_tests;
 pub mod timers;
 mod tree;
-mod when;
+pub mod when;
 #[cfg(test)]
 mod when_tests;
 
@@ -106,7 +104,8 @@ use crate::syntax::source::{FileId, Span};
 use crate::world::Hitbox;
 
 pub use debug::DebugEntry;
-use ir::Num;
+use flow::Num;
+use flow::value::ValFn;
 use names::{Holder, Names};
 
 /// An interaction entity realize places over an element with `use`/`talk` handlers.
@@ -295,6 +294,8 @@ pub struct Unit {
     /// The function path (for its variables' holders).
     pub path: String,
     pub is_async: bool,
+    /// The policy as written (`concurrent` too), for functions that come back to themselves.
+    pub declared: Option<ast::Policy>,
     pub params: Vec<(String, Slot)>,
     pub ret: Option<Num>,
     /// What overlapping calls do; `None`: they run side by side (`concurrent`), or the unit never
@@ -369,13 +370,25 @@ pub struct Compiler<'a> {
     queue: VecDeque<UnitKey>,
     /// Whether each unit can wait (see [`calls`]).
     asyncness: BTreeMap<UnitKey, bool>,
+    /// Each unit, built ([`flow`]).
+    pub funcs: BTreeMap<UnitKey, std::rc::Rc<flow::Func>>,
+    /// The call graph, once every unit is built ([`flow::link`]).
+    pub link: flow::link::Link,
+    /// The `when` blocks a store to each state wakes (in place).
+    pub when_watch: BTreeMap<Holder, Vec<UnitKey>>,
+    /// Values printed into each runtime function so far (`<host>.v<n>`).
+    pub value_count: BTreeMap<String, usize>,
+    /// Every `choose`: its function, the block it waits at, the block showing it.
+    pub question_shows: Vec<(String, flow::Blk, flow::Blk)>,
+    /// Put before the rest of the load function (objectives the rest needs).
+    pub load_first: Function,
     /// What each unit's body calls (see [`calls`]).
     bodies: BTreeMap<UnitKey, std::rc::Rc<calls::Body>>,
     /// Each pure function's dependency set, or why it can't be watched ([`sources`]).
     fn_deps: BTreeMap<UnitKey, sources::FnDeps>,
     /// Checks and updates to call when a holder is assigned (`when` blocks, reactive
-    /// `{% if %}`s).
-    pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
+    /// `{% if %}`s), in the order they were registered (tree order, then source order).
+    pub watchers: BTreeMap<Holder, Vec<ResourceId>>,
     /// The initial world (reward stacks are read from it).
     pub initial: &'a crate::reactive::Initial,
     /// Checkpoint positions (index + 1 is the `#checkpoint` value).
@@ -393,28 +406,28 @@ pub struct Compiler<'a> {
     pub switches: &'a crate::switches::Switches<'a>,
     /// Per switch: its cases' conditions as IR (`None` for an `else`), or `None` when the
     /// runtime can't watch them (an error was reported).
-    pub switch_conds: Vec<Option<Vec<Option<ir::Ir>>>>,
+    pub switch_conds: Vec<Option<Vec<Option<ValFn>>>>,
     /// Reactive `{% if %}`s inside elements scripts spawn (`spawn_near`), by path: each
     /// case's condition. Their mobs go when the case they were made under stops holding
     /// ([`spawners`]).
-    pub spawned_switches: BTreeMap<Path, Vec<Option<ir::Ir>>>,
+    pub spawned_switches: BTreeMap<Path, Vec<Option<ValFn>>>,
     /// Containers whose lock changes at runtime, with their block ([`locks`]).
     pub locks: BTreeMap<Path, crate::world::BlockPos>,
     /// Containers with a reactive `locked`: its condition.
-    pub lock_watch: Vec<(Path, ir::Ir)>,
+    pub lock_watch: Vec<(Path, ValFn)>,
     /// Blocks with a state of their own that something reads, writes or gives a value, and the
     /// values given ([`moving`]).
     pub moving: BTreeMap<Path, moving::MovingBlock>,
-    pub moving_values: BTreeMap<Path, ir::Ir>,
+    pub moving_values: BTreeMap<Path, ValFn>,
     /// `use` handlers of blocks that answer a hand: no click box ([`moving`]).
     pub hand_clicks: Vec<moving::HandClick>,
     /// Doorways `lock_doors()`/`unlock_doors()` change, in the order first met ([`doors`]).
     pub doors: Vec<doors::DoorSink>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
     /// when the runtime can't watch them (an error was reported).
-    pub build_conds: Vec<Option<Vec<(ir::Ir, i32)>>>,
+    pub build_conds: Vec<Option<Vec<(ValFn, i32)>>>,
     /// The same for each build inside a switch ([`crate::switches::Switches::nested_builds`]).
-    pub nested_build_conds: Vec<Option<Vec<(ir::Ir, i32)>>>,
+    pub nested_build_conds: Vec<Option<Vec<(ValFn, i32)>>>,
     /// Updates of switches (and `when` checks) whose conditions read inventories, checked after
     /// inventory changes ([`poll`]).
     pub polled_switches: Vec<(ResourceId, Option<String>)>,
@@ -515,6 +528,12 @@ impl<'a> Compiler<'a> {
             spec_count: BTreeMap::new(),
             queue: VecDeque::new(),
             asyncness: BTreeMap::new(),
+            funcs: BTreeMap::new(),
+            link: flow::link::Link::default(),
+            when_watch: BTreeMap::new(),
+            value_count: BTreeMap::new(),
+            question_shows: Vec::new(),
+            load_first: Function::new(),
             bodies: BTreeMap::new(),
             watchers: BTreeMap::new(),
             fn_deps: BTreeMap::new(),
@@ -586,7 +605,6 @@ impl<'a> Compiler<'a> {
         self.pickups();
         self.start_event();
         self.item_uses();
-        self.when_functions();
         self.reactive();
         self.sinks();
         let thrown = self.bound_items();
@@ -594,7 +612,7 @@ impl<'a> Compiler<'a> {
         self.join_event(poll.as_ref());
         self.every_function();
         while let Some(k) = self.queue.pop_front() {
-            self.compile_unit(&k);
+            self.build_unit(&k);
         }
         if let Some((title, areas)) = self.debug.take() {
             self.debug_book(&title, &areas);
@@ -603,7 +621,73 @@ impl<'a> Compiler<'a> {
         self.spawned_sweeps();
         self.entity_runtime();
         while let Some(k) = self.queue.pop_front() {
-            self.compile_unit(&k);
+            self.build_unit(&k);
+        }
+        // Every unit is built: the call graph, then the functions.
+        self.link();
+        self.when_functions();
+        if !self.queue.is_empty() {
+            while let Some(k) = self.queue.pop_front() {
+                self.build_unit(&k);
+            }
+            self.link();
+        }
+        self.print_units();
+        self.question_runtime();
+        if self.value_count.contains_key("#math") {
+            for (id, f) in flow::print::math_helpers(&self.names) {
+                self.emit_fn(id, f);
+            }
+        }
+        if self.link.cuts {
+            let v = self.names.var_obj.clone();
+            self.load_first.comment(
+                "Chains (calls that a `restarting` function's new call may stop): numbered.",
+            );
+            for h in ["#sys.chain", "#sys.chains", "#sys.cut", "#sys.cutchain"] {
+                self.load_first
+                    .cmd(crate::version::commands::score_init(h, &v, 0));
+            }
+            // Cuts nest (a call cut while the one below it is being cut): a stack of them.
+            let st = format!("{}:rt", self.names.ns);
+            let c = crate::version::commands::store_in_storage;
+            let get = crate::version::commands::score_get;
+            let mut set = Function::new();
+            set.comment("A running call stops there and then: every function of its chain (#sys.ncutchain) returns at once; the cut it was inside of waits.");
+            set.cmd(crate::version::commands::storage_append(&st, "cuts", "{}"));
+            set.cmd(c(&st, "cuts[-1].c", &get("#sys.cut", &v)));
+            set.cmd(c(&st, "cuts[-1].ch", &get("#sys.cutchain", &v)));
+            set.cmd(crate::version::commands::score_op(
+                "#sys.cut",
+                &v,
+                "=",
+                "#sys.ncut",
+                &v,
+            ));
+            set.cmd(crate::version::commands::score_op(
+                "#sys.cutchain",
+                &v,
+                "=",
+                "#sys.ncutchain",
+                &v,
+            ));
+            set.cmd(crate::version::commands::return_value(1));
+            self.emit_fn(self.names.id("sys/cut/set"), set);
+            let mut end = Function::new();
+            end.comment("The cut call has stopped: the cut it was inside of goes on.");
+            end.cmd(crate::version::commands::store_result(
+                "#sys.cut",
+                &v,
+                &format!("data get storage {st} cuts[-1].c"),
+            ));
+            end.cmd(crate::version::commands::store_result(
+                "#sys.cutchain",
+                &v,
+                &format!("data get storage {st} cuts[-1].ch"),
+            ));
+            end.cmd(crate::version::commands::storage_remove(&st, "cuts[-1]"));
+            end.cmd(crate::version::commands::return_value(1));
+            self.emit_fn(self.names.id("sys/cut/end"), end);
         }
         self.frames();
         self.lock_runtime();
@@ -615,6 +699,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn finish(mut self) -> Script {
+        let mut load = std::mem::take(&mut self.load_first);
+        load.extend(&self.load);
+        self.load = load;
         let records = self.records();
         let mut place = std::mem::take(&mut self.place);
         if !self.checkpoints.is_empty() {
@@ -792,7 +879,7 @@ impl<'a> Compiler<'a> {
     /// (unrolled): every record of a type (`quest.all`), or the elements placed in an element
     /// (`steps.children`: its direct children, without text and what sits under a reactive
     /// `{% if %}`). `None` for any other list.
-    pub fn elements_of(&self, lx: &lower::Lx<'_>, iter: &ast::Expr) -> Option<Vec<Path>> {
+    pub fn elements_of(&self, lx: &flow::Lx<'_>, iter: &ast::Expr) -> Option<Vec<Path>> {
         match self.ck.table(lx.file).names.get(&iter.id)? {
             crate::check::NameRef::RecordsAll(c) => Some(self.records_of(*c)),
             crate::check::NameRef::Native(n) if n == "Element.children" => {
@@ -988,6 +1075,7 @@ impl<'a> Compiler<'a> {
             id: self.names.id(&path),
             path,
             is_async,
+            declared: decl.policy,
             params,
             ret,
             policy: decl
@@ -1004,43 +1092,45 @@ impl<'a> Compiler<'a> {
 
     /// The arguments of a call of `unit`, retargeted for a function that waits: into the
     /// holders its new frame copies them from (see [`names::Names::arg`]).
-    pub fn pass_args(&self, unit: &Unit, args: &[(Holder, ir::Ir)]) -> Vec<(Holder, ir::Ir)> {
-        if !unit.is_async {
-            return args.to_vec();
-        }
+    pub fn pass_args(&self, unit: &Unit, args: &[(Holder, flow::Arg)]) -> Vec<(Holder, flow::Arg)> {
         args.iter()
-            .map(|(h, ir)| {
-                let name = unit.params.iter().find_map(|(n, s)| match s {
-                    Slot::Var(p, _) | Slot::Ent(p) | Slot::AnyEnt(p) | Slot::OptVar(p, ..)
-                        if p == h =>
-                    {
-                        Some(n.clone())
-                    }
-                    Slot::OptVar(_, set, _) if set == h => Some(format!("{n}.set")),
-                    _ => None,
-                });
-                match name {
-                    Some(n) => (self.names.arg(&unit.path, &n), ir.clone()),
-                    None => (h.clone(), ir.clone()),
-                }
-            })
+            .map(|(h, a)| (self.arg_holder(unit, h), *a))
             .collect()
     }
 
+    /// Where an argument for the param score `h` goes: the param itself, or for a function
+    /// that waits the score its new frame copies it from ([`names::Names::arg`]).
+    pub fn arg_holder(&self, unit: &Unit, h: &Holder) -> Holder {
+        if !unit.is_async {
+            return h.clone();
+        }
+        let name = unit.params.iter().find_map(|(n, s)| match s {
+            Slot::Var(p, _) | Slot::Ent(p) | Slot::AnyEnt(p) | Slot::OptVar(p, ..) if p == h => {
+                Some(n.clone())
+            }
+            Slot::OptVar(_, set, _) if set == h => Some(format!("{n}.set")),
+            _ => None,
+        });
+        match name {
+            Some(n) => self.names.arg(&unit.path, &n),
+            None => h.clone(),
+        }
+    }
+
     /// The compile-time part of a unit's scope: its element params.
-    pub fn param_scope(&self, key: &UnitKey, decl: &Decl<'a>) -> Vec<(String, lower::Local)> {
+    pub fn param_scope(&self, key: &UnitKey, decl: &Decl<'a>) -> Vec<(String, flow::Local)> {
         let mut out = Vec::new();
         let mut elems = key.elems.iter();
         if let Some(var) = decl.each
             && let Some(e) = elems.next()
         {
-            out.push((var.to_string(), lower::Local::Elem(e.clone())));
+            out.push((var.to_string(), flow::Local::Elem(e.clone())));
         }
         for p in decl.params {
             if is_elem_param(&self.ty(decl.file, &p.ty))
                 && let Some(e) = elems.next()
             {
-                out.push((p.name.name.clone(), lower::Local::Elem(e.clone())));
+                out.push((p.name.name.clone(), flow::Local::Elem(e.clone())));
             }
         }
         out
@@ -1112,6 +1202,7 @@ impl<'a> Compiler<'a> {
         let nodes: Vec<&'a Instance> = self.tree.nodes.values().copied().collect();
         let mut load = Function::new();
         let mut any = false;
+        let mut init_count = 1;
         // A `static state` once per component type (every instance carries it).
         let mut statics: BTreeSet<(Path, String)> = BTreeSet::new();
         for n in nodes {
@@ -1149,25 +1240,30 @@ impl<'a> Compiler<'a> {
                     any = true;
                 }
                 load.comment(&format!("state {} ({})", s.name, self.loc(span)));
-                match self.value_ir(&s.init, num, span) {
-                    Ok(ir) => match ir.as_const() {
-                        Some(v) => {
-                            load.cmd(crate::version::commands::score_init(&h.name, &h.obj, v));
+                match self.value_fn(&s.init, num, span) {
+                    Ok(v) => match v.konst() {
+                        Some(c) => {
+                            load.cmd(crate::version::commands::score_init(&h.name, &h.obj, c));
                         }
                         None => {
-                            let mut e = ir::Emitter::new(&self.names);
-                            let v = e.eval(&mut load, &ir);
-                            let line = match v {
-                                ir::Opnd::Const(c) => {
-                                    crate::version::commands::score_set(&h.name, &h.obj, c)
-                                }
-                                ir::Opnd::Score(t) => crate::version::commands::score_op(
-                                    &h.name, &h.obj, "=", &t.name, &t.obj,
-                                ),
-                            };
+                            // Computed only if it has no value yet (in a function of its own,
+                            // which keeps what it computed over the calls in it).
+                            let path = format!("sys/init/{}", init_count);
+                            init_count += 1;
+                            let mut g = Function::new();
+                            g.comment(&format!(
+                                "The initial value of state {} ({}).",
+                                s.name,
+                                self.loc(span)
+                            ));
+                            let mut base = 0;
+                            self.value_store(&path, &mut g, &v, &h, &mut base);
+                            g.cmd(crate::version::commands::return_value(1));
+                            let id = self.names.id(&path);
+                            self.emit_fn(id.clone(), g);
                             load.cmd(crate::version::commands::when(
                                 &crate::version::commands::unset(&h.name, &h.obj),
-                                &line,
+                                &crate::version::commands::call(&id.to_string()),
                             ));
                         }
                     },
@@ -1178,16 +1274,32 @@ impl<'a> Compiler<'a> {
         self.load.extend(&load);
     }
 
-    /// A compile-time or residual value as IR of kind `num` (`int` widened to `real`).
-    pub fn value_ir(
-        &mut self,
-        v: &crate::expand::Value,
-        num: Num,
-        span: Span,
-    ) -> Result<ir::Ir, Unsup> {
-        match self.value_rval(v, span)? {
-            lower::RVal::Num(ir) => Ok(ir::coerce(ir, num)),
-            _ => Err(Unsup::new(span, format!("the value `{v}`"))),
+    /// Prints every built unit (after the call graph is known: [`flow::link`]).
+    fn print_units(&mut self) {
+        let keys: Vec<UnitKey> = self.funcs.keys().cloned().collect();
+        for key in keys {
+            let Some(f) = self.funcs.get(&key).cloned() else {
+                continue;
+            };
+            let wrapped = self.policy_wrapper(&key);
+            let mut base = 0;
+            let p = self.print(
+                &f,
+                flow::print::Mode::Unit {
+                    key: key.clone(),
+                    wrapped,
+                },
+                &mut base,
+            );
+            for (id, g) in p.fns {
+                self.emit_fn(id, g);
+            }
+            if let Some(u) = self.units.get_mut(&key) {
+                u.frame = p.frame;
+                u.frame.chooses = f.pinned.iter().any(|r| {
+                    matches!(&f.regs[*r].kind, flow::RegKind::Fixed(h) if h.name.ends_with(".#fid"))
+                });
+            }
         }
     }
 }

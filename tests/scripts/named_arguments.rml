@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: t=2121 r=12
-// todo: arguments are computed in the order of the params
 component named_arguments() {
     <record/>
     pub state t: int = 0;

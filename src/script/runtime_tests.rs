@@ -348,7 +348,10 @@ fn every_player_gets_a_bound_quest_journal_and_using_it_shows_the_log() {
         .pack
         .functions()
         .flat_map(|(_, f)| f.lines().to_vec())
-        .find(|l| l.starts_with("give") && l.contains("quest_journal"))
+        .find(|l| {
+            l.contains("run give ") && l.contains("quest_journal")
+                || l.starts_with("give") && l.contains("quest_journal")
+        })
         .expect("the journal's give");
     assert!(give.contains("bound:1b"), "{give}");
     assert!(give.contains("minecraft:use_remainder="), "{give}");
@@ -471,7 +474,7 @@ component m() {
 
 #[test]
 fn dialogue_lines_wait_half_a_second_plus_25_characters_a_second() {
-    use super::stmt::read_ticks;
+    use super::flow::stmt::read_ticks;
     assert_eq!(read_ticks(0), 10);
     assert_eq!(read_ticks(5), 14);
     assert_eq!(read_ticks(100), 90);
@@ -514,7 +517,7 @@ fn choose_shows_a_dialog_to_the_chooser_and_waits_for_the_answer() {
     fire(&c, &mut s, "use", 0);
     // The line first; the dialog after it.
     assert!(dialogs(&s, "alex").is_empty());
-    s.run_ticks(u64::from(super::stmt::read_ticks("Well?".len())) + 1);
+    s.run_ticks(u64::from(super::flow::stmt::read_ticks("Well?".len())) + 1);
     let d = dialogs(&s, "alex");
     assert_eq!(d.len(), 1, "{:?}", s.log);
     let d = d[0].clone();

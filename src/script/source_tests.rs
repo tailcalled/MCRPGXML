@@ -494,19 +494,22 @@ fn pure_calls_on_the_right_of_and_and_or_are_followed() {
     assert_eq!(st(&s, "rose"), Some(11));
 }
 
-/// A call that does something would have to run only when the left side doesn't decide.
+/// A call that does something runs only when the left side doesn't decide.
 #[test]
-fn a_call_with_a_side_effect_on_the_right_of_and_is_left_out() {
+fn a_call_with_a_side_effect_on_the_right_of_and_runs_only_when_needed() {
     let c = build(&map(
         "state n: int = 0;
     fn bump() -> int { n += 1; return n; }
-    fn go() { if n > 3 && bump() > 1 { n = 100; } }",
+    pub fn go() { if n > 3 && bump() > 1 { n = 100; } }",
         "<lever on:use={go}/>",
         "",
     ));
     let w: Vec<&String> = c.diagnostics.iter().map(|d| &d.message).collect();
-    assert_eq!(
-        w,
-        ["a call that isn't pure on the right of `&&` isn't supported at runtime yet"]
-    );
+    assert!(w.is_empty(), "{w:?}");
+    let mut s = loaded(&c);
+    s.call("m:m/go", None);
+    assert_eq!(st(&s, "n"), Some(0), "not needed: not called");
+    s.set("#m.n", "m.state", 4);
+    s.call("m:m/go", None);
+    assert_eq!(st(&s, "n"), Some(100), "needed: called (n is 5 then)");
 }

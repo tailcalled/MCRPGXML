@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: t=5759
-// todo: `exclusive` does nothing for a function that never waits
 component comes_back_exclusive() {
     <record/>
     pub state t: int = 0;

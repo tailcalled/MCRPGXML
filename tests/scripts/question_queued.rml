@@ -18,7 +18,6 @@
 // says: bo:   [No]
 // says: alex: bo: No
 // says: bo: bo: No
-// todo: the current compiler shows a question to one player only
 component question_queued() {
     <record/>
     pub state t: int = 0;

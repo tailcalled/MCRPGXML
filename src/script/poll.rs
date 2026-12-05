@@ -1,31 +1,15 @@
-//! Watching inventories, and what an IR expression reads.
+//! Watching inventories.
 //!
 //! Inventories change without an assignment the compiler could see, so a reactive `{% if %}`
 //! or a `when` block whose value reads them (`party.has(x)`, `party.count(x) >= 5`) is
 //! checked by `<ns>:sys/poll` after a player's inventory changes (a hidden `inventory_changed`
 //! advancement) instead; a `when` check only while the leading conjuncts of its value that
-//! read scores hold ([`super::when::poll_guard`]: a quest step's `active && party.has(x)`
+//! read scores hold ([`Compiler::poll_guard`]: a quest step's `active && party.has(x)`
 //! costs one condition while the step isn't active).
 
 use super::Compiler;
-use super::ir::Ir;
 use crate::datapack::{Function, ResourceId};
 use crate::version::commands as cmd;
-
-/// Whether an expression reads inventories (which no assignment announces, so what reads
-/// them is polled).
-pub(super) fn reads_items(ir: &Ir) -> bool {
-    match ir {
-        Ir::Inv(_) => true,
-        Ir::Const(..) | Ir::Score(..) | Ir::Random(..) => false,
-        Ir::Widen(a) | Ir::Neg(a) | Ir::Not(a) | Ir::Chance(a) => reads_items(a),
-        Ir::Arith(_, a, b, _) | Ir::Cmp(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
-            reads_items(a) || reads_items(b)
-        }
-        Ir::If(c, a, b, _) => reads_items(c) || reads_items(a) || reads_items(b),
-        Ir::Call(c, _) => c.args.iter().any(|(_, a)| reads_items(a)),
-    }
-}
 
 impl Compiler<'_> {
     /// What reads inventories, checked after a change (docs/SCRIPT.md, "Watching

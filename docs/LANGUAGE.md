@@ -766,10 +766,16 @@ exclusive on ending(choice: Ending) { wait 3s; ... }
 - **`parallel { f(1); f(2); }`** makes two calls of `f` at once, so `f` is `concurrent`. A
   `parallel` itself belongs to its function and needs no word. Each statement in one is a branch with a
   copy of the function's locals: it can read them but not change them.
-- **A conversation that ends in a `choose`**: an `exclusive` function that waits for the answer
-  keeps the NPC busy until the player who asked answers, also when they have walked off. Let the
-  lines be `exclusive` and the question a `restarting` function of its own, started with `fork
-  offer();`: asked again, it replaces the open one.
+- **A conversation with a question is one `exclusive fn`** (decided 2026-12-04): while it waits
+  for the answer, whoever calls it is shown the open question too (the same player again after a
+  second at the earliest), and anyone who was shown it may answer: the first answer counts, it is
+  said aloud like a spoken line of theirs, and from then on `player` is who answered. A walked-off
+  player doesn't keep the NPC from the others. (`concurrent` and `restarting` don't lock: a second
+  caller gets a question of their own, or takes the open one's place.)
+- **A function that comes back to itself while it runs** (recursion, or through a `when` or an
+  `emit`) follows its word too: `concurrent`, each call has its own variables; `exclusive`, the
+  inner call is ignored; `queued`, it runs once the running one ends; `restarting`, the running one
+  stops there and then and the new one runs in its place. One with a result can only be `concurrent`.
 
 Shared `state` is shared, as in any concurrent program. (Runtime details: docs/SCRIPT.md, "Frames".)
 

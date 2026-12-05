@@ -1,26 +1,31 @@
 //! `box.set`, `box.fill` and `box.clear` in runtime code (docs/SCRIPT.md, "`box` at
-//! runtime"): the call site. The queue that makes the writes is [`super::super::boxes`].
+//! runtime"): the call site. The queue that makes the writes is [`crate::script::boxes`].
 
-use super::ir::Opnd;
-use super::*;
+use super::expr::V;
+use super::{Arg, Fb, Num, Op, Part, Piece};
+use crate::check::NameRef;
+use crate::expand::Value;
 use crate::expand::interp::{BOX_LIMIT, ShellMark, shaped, waterlogged};
-use crate::syntax::ast::BinOp;
+use crate::script::{Compiler, Unsup};
+use crate::syntax::ast::{BinOp, Expr, ExprKind};
+use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
+use crate::version::commands as cmd;
 use crate::world::Frame;
 
 /// Why a block, a `facing` or `waterlogged` must be known when the map is compiled.
 const KNOWN_BLOCK: &str = "the block is written into the command when the map is compiled; choose between blocks with `if`: `if open { box.set(x, 0, 0, \"air\"); } else { box.set(x, 0, 0, \"oak_fence\"); }` (coordinates may be computed at runtime)";
 
-impl<'a> Gen<'_, 'a> {
+impl<'a> Compiler<'a> {
     /// `box.<method>(...)` in a handler or function of a build component: a write through its
     /// frame. Errors are reported here (and `Ok` returned); `Err` is a call this doesn't
     /// handle (a box that isn't the component's own).
     pub(super) fn box_call(
         &mut self,
+        fb: &mut Fb,
         name: &str,
-        args: &[Option<&'a Expr>],
-        call: &'a Expr,
-        f: &mut Function,
+        args: &[Option<&Expr>],
+        call: &Expr,
     ) -> Result<(), Unsup> {
         let span = call.span;
         let arg = |i: usize| args.get(i).copied().flatten();
@@ -31,15 +36,8 @@ impl<'a> Gen<'_, 'a> {
             },
             _ => None,
         };
-        let is = |e: &Expr, want: fn(&NameRef) -> bool| {
-            self.c
-                .ck
-                .table(self.decl.file)
-                .names
-                .get(&e.id)
-                .is_some_and(want)
-        };
-        let own_box = |e: &Expr| is(e, |n| matches!(n, NameRef::BuildBox(_)));
+        let names = &self.ck.table(fb.file).names;
+        let own_box = |e: &Expr| matches!(names.get(&e.id), Some(NameRef::BuildBox(_)));
         // The build's own box, or `box.at(mark)` (an attachment's box at one of its marks).
         let at = match base {
             Some(b) if own_box(b) => None,
@@ -58,7 +56,7 @@ impl<'a> Gen<'_, 'a> {
         };
         let method = name.trim_start_matches("Box.");
         if !matches!(method, "set" | "fill" | "clear") {
-            self.c.diags.push(
+            self.diags.push(
                 Diagnostic::error(
                     span,
                     format!("`box.{method}` runs only in `build`, when the map is compiled"),
@@ -67,13 +65,13 @@ impl<'a> Gen<'_, 'a> {
             );
             return Ok(());
         }
-        let Some(frame) = self.c.tree.frames.get(&self.key.inst).copied() else {
-            self.c.diags.push(
+        let Some(frame) = self.tree.frames.get(&fb.inst).copied() else {
+            self.diags.push(
                 Diagnostic::error(
                     span,
                     format!(
                         "`box.{method}` at runtime writes where the build stands, and `{}` wasn't placed as a build",
-                        self.key.inst
+                        fb.inst
                     ),
                 )
                 .note("a build writes at runtime where layout placed it: a prop, or an attachment of a building"),
@@ -83,7 +81,7 @@ impl<'a> Gen<'_, 'a> {
         // `box.at(mark)`: through the mark, then the building's frame.
         let mark = match at {
             None => None,
-            Some(e) => match self.runtime_mark(e, span)? {
+            Some(e) => match self.runtime_mark(fb, e, span)? {
                 Some(Some(m)) => Some(m),
                 // `box.at(none)`, or a mark the building doesn't have: nothing is written.
                 Some(None) => return Ok(()),
@@ -99,39 +97,39 @@ impl<'a> Gen<'_, 'a> {
                     format!("`box.{method}` without its coordinates"),
                 ));
             };
-            let ir = self.c.num(&lx!(self), e)?;
-            if ir.num() != Num::Int {
+            let (a, num) = self.num(fb, e)?;
+            if num != Num::Int {
                 return Err(Unsup::new(e.span, "a box coordinate that isn't an `int`"));
             }
-            if let Some(v) = ir.as_const()
+            if let Arg::Const(v) = a
                 && !(-BOX_LIMIT..=BOX_LIMIT).contains(&v)
             {
-                self.c.diags.push(
+                self.diags.push(
                     Diagnostic::error(e.span, format!("box coordinate {v} is outside the build box"))
                         .note(format!("box coordinates go from -{BOX_LIMIT} to {BOX_LIMIT}; (0, 0, 0) is the bottom centre of the component")),
                 );
                 return Ok(());
             }
-            local.push(ir);
+            local.push(a);
         }
         let block = match method {
             "clear" => "minecraft:air".to_string(),
-            "fill" => match self.box_block(arg(6), None, None, (frame, mark.as_ref()), span)? {
+            "fill" => match self.box_block(fb, arg(6), None, None, (frame, mark.as_ref()), span)? {
                 Some(b) => b,
                 None => return Ok(()),
             },
-            _ => match self.box_block(arg(3), arg(4), arg(5), (frame, mark.as_ref()), span)? {
+            _ => match self.box_block(fb, arg(3), arg(4), arg(5), (frame, mark.as_ref()), span)? {
                 Some(b) => b,
                 None => return Ok(()),
             },
         };
         if method == "fill" {
-            let known: Option<Vec<i32>> = local.iter().map(Ir::as_const).collect();
+            let known: Option<Vec<i32>> = local.iter().map(|a| a.konst()).collect();
             if let Some(c) = known {
                 let len = |a: i32, b: i32| i64::from((a - b).abs()) + 1;
                 let vol = len(c[0], c[3]) * len(c[1], c[4]) * len(c[2], c[5]);
                 if vol > cmd::FILL_LIMIT {
-                    self.c.diags.push(
+                    self.diags.push(
                         Diagnostic::error(span, format!("`box.fill` of {vol} blocks at runtime"))
                             .note(format!("the game fills at most {} blocks with one command; split it into smaller boxes", cmd::FILL_LIMIT)),
                     );
@@ -154,55 +152,55 @@ impl<'a> Gen<'_, 'a> {
                 }
             }
         };
-        let lin = |k: i32, terms: [(i32, &Ir); 2]| -> Result<Ir, Unsup> {
-            let mut out = Ir::Const(k, Num::Int);
+        let lin = |fb: &mut Fb, k: i32, terms: [(i32, Arg); 2]| -> Result<Arg, Unsup> {
+            let mut out = Arg::Const(k);
             for (c, v) in terms {
-                if c != 0 {
+                for _ in 0..c.unsigned_abs() {
                     let op = if c > 0 { BinOp::Add } else { BinOp::Sub };
-                    out = ir::binary(op, out, v.clone()).map_err(|m| Unsup::new(span, m))?;
+                    out = fb
+                        .binary(op, (out, Num::Int), (v, Num::Int))
+                        .map_err(|m| Unsup::new(span, m))?
+                        .0;
                 }
             }
             Ok(out)
         };
         let mut world = Vec::new();
         for p in local.chunks(3) {
-            let (x, y, z) = (&p[0], &p[1], &p[2]);
-            world.push(lin(a.k[0], [(a.ax, x), (a.bx, z)])?);
-            world.push(lin(a.k[1], [(1, y), (0, y)])?);
-            world.push(lin(a.k[2], [(a.az, x), (a.bz, z)])?);
+            let (x, y, z) = (p[0], p[1], p[2]);
+            world.push(lin(fb, a.k[0], [(a.ax, x), (a.bx, z)])?);
+            world.push(lin(fb, a.k[1], [(1, y), (0, y)])?);
+            world.push(lin(fb, a.k[2], [(a.az, x), (a.bz, z)])?);
         }
         let keys = ["x", "y", "z", "x2", "y2", "z2"];
-        let st = self.c.box_storage();
-        let drain = self.c.box_drain().to_string();
-        let has_call = world.iter().any(Ir::has_call);
+        let st = self.box_storage();
+        let drain = self.box_drain().to_string();
         let mut known = Vec::new();
         let mut stores = Vec::new();
-        {
-            let mut em = self.emitter(has_call);
-            for (k, ir) in keys.iter().zip(&world) {
-                match em.eval(f, ir) {
-                    Opnd::Const(v) => known.push(format!("{k}:{v}")),
-                    Opnd::Score(h) => stores.push(cmd::store_in_storage(
-                        &st,
-                        &format!("w.{k}"),
-                        &cmd::score_get(&h.name, &h.obj),
+        for (k, a) in keys.iter().zip(&world) {
+            match a {
+                Arg::Const(v) => known.push(format!("{k}:{v}")),
+                a => stores.push(vec![
+                    Part::Lit(format!(
+                        "execute store result storage {st} w.{k} int 1 run scoreboard players get "
                     )),
-                }
+                    Part::Score(*a),
+                ]),
             }
         }
         known.push(format!("b:{}", crate::version::json_string(&block)));
         let compound = format!("{{{}}}", known.join(","));
+        let mut lines = Vec::new();
         if stores.is_empty() {
-            f.cmd(cmd::storage_append(&st, "q", &compound));
+            lines.push(vec![Part::Lit(cmd::storage_append(&st, "q", &compound))]);
         } else {
-            f.cmd(cmd::storage_set(&st, "w", &compound));
-            for s in stores {
-                f.cmd(s);
-            }
-            f.cmd(cmd::storage_append_from(&st, "q", "w"));
+            lines.push(vec![Part::Lit(cmd::storage_set(&st, "w", &compound))]);
+            lines.extend(stores);
+            lines.push(vec![Part::Lit(cmd::storage_append_from(&st, "q", "w"))]);
         }
-        f.cmd(cmd::call(&drain));
-        self.c.box_used = true;
+        lines.push(vec![Part::Lit(cmd::call(&drain))]);
+        fb.op(Op::Run(lines, false));
+        self.box_used = true;
         Ok(())
     }
 
@@ -210,17 +208,18 @@ impl<'a> Gen<'_, 'a> {
     /// turned with the build: known when the map is compiled. `None`: an error was reported.
     fn box_block(
         &mut self,
-        block: Option<&'a Expr>,
-        facing: Option<&'a Expr>,
-        wet: Option<&'a Expr>,
+        fb: &mut Fb,
+        block: Option<&Expr>,
+        facing: Option<&Expr>,
+        wet: Option<&Expr>,
         (frame, mark): (Frame, Option<&ShellMark>),
         span: Span,
     ) -> Result<Option<String>, Unsup> {
         let Some(be) = block else {
             return Err(Unsup::new(span, "a box write without its block"));
         };
-        let Some(id) = self.known_text(be)? else {
-            self.c.diags.push(
+        let Some(id) = self.known_text(fb, be)? else {
+            self.diags.push(
                 Diagnostic::error(
                     be.span,
                     "the block `box` writes at runtime must be known when the map is compiled",
@@ -231,11 +230,11 @@ impl<'a> Gen<'_, 'a> {
         };
         let facing = match facing {
             None => None,
-            Some(e) => match self.known_text(e)? {
+            Some(e) => match self.known_text(fb, e)? {
                 Some(t) => Some(t),
-                None if matches!(self.c.lower(&lx!(self), e)?, RVal::Const(Value::None)) => None,
+                None if matches!(self.lower(fb, e)?, V::Const(Value::None)) => None,
                 None => {
-                    self.c.diags.push(
+                    self.diags.push(
                         Diagnostic::error(
                             e.span,
                             "`facing` must be known when the map is compiled",
@@ -248,10 +247,10 @@ impl<'a> Gen<'_, 'a> {
         };
         let wet = match wet {
             None => false,
-            Some(e) => match self.c.num(&lx!(self), e)?.as_const() {
-                Some(v) => v != 0,
-                None => {
-                    self.c.diags.push(
+            Some(e) => match self.num(fb, e)?.0 {
+                Arg::Const(v) => v != 0,
+                Arg::Reg(_) => {
+                    self.diags.push(
                         Diagnostic::error(
                             e.span,
                             "`waterlogged` must be known when the map is compiled",
@@ -266,7 +265,7 @@ impl<'a> Gen<'_, 'a> {
             Ok(b) if wet => waterlogged(&b),
             Ok(b) => b,
             Err(m) => {
-                self.c.diags.push(Diagnostic::error(be.span, m));
+                self.diags.push(Diagnostic::error(be.span, m));
                 return Ok(None);
             }
         };
@@ -280,7 +279,7 @@ impl<'a> Gen<'_, 'a> {
                 Ok(Some(rotate(&s, frame.turn).to_string()))
             }
             Err(m) => {
-                self.c.diags.push(Diagnostic::error(be.span, m));
+                self.diags.push(Diagnostic::error(be.span, m));
                 Ok(None)
             }
         }
@@ -292,7 +291,8 @@ impl<'a> Gen<'_, 'a> {
     /// written); `None`: an error was reported.
     fn runtime_mark(
         &mut self,
-        e: Option<&'a Expr>,
+        fb: &mut Fb,
+        e: Option<&Expr>,
         span: Span,
     ) -> Result<Option<Option<ShellMark>>, Unsup> {
         let Some(e) = e else {
@@ -301,7 +301,7 @@ impl<'a> Gen<'_, 'a> {
         if matches!(e.kind, ExprKind::None) {
             return Ok(Some(None));
         }
-        let names = &self.c.ck.table(self.decl.file).names;
+        let names = &self.ck.table(fb.file).names;
         let named = match &e.kind {
             ExprKind::Call(c, args) => match &c.kind {
                 ExprKind::Member(s, m)
@@ -315,11 +315,11 @@ impl<'a> Gen<'_, 'a> {
             _ => None,
         };
         let name = match named {
-            Some(n) => self.known_text(n)?,
+            Some(n) => self.known_text(fb, n)?,
             None => None,
         };
         let Some(name) = name else {
-            self.c.diags.push(
+            self.diags.push(
                 Diagnostic::error(
                     e.span,
                     "at runtime, `box.at` takes `shell.mark(name)` with a name known when the map is compiled",
@@ -328,9 +328,9 @@ impl<'a> Gen<'_, 'a> {
             );
             return Ok(None);
         };
-        let inst = self.key.inst.clone();
-        let Some(shell) = self.c.tree.attach_shells.get(&inst).cloned() else {
-            self.c.diags.push(
+        let inst = fb.inst.clone();
+        let Some(shell) = self.tree.attach_shells.get(&inst).cloned() else {
+            self.diags.push(
                 Diagnostic::error(
                     e.span,
                     format!("`box.at` at runtime needs a building's attachment, and `{inst}` isn't one"),
@@ -355,14 +355,14 @@ impl<'a> Gen<'_, 'a> {
 
     /// Text known when the map is compiled (a block id, a direction), or `None` (also for
     /// what can't be lowered at all: it can't be known either).
-    fn known_text(&mut self, e: &'a Expr) -> Result<Option<String>, Unsup> {
-        let Ok(v) = self.c.lower(&lx!(self), e) else {
+    fn known_text(&mut self, fb: &mut Fb, e: &Expr) -> Result<Option<String>, Unsup> {
+        let Ok(v) = self.lower(fb, e) else {
             return Ok(None);
         };
         Ok(match v {
-            RVal::Const(Value::Id { id, .. }) => Some(id),
-            RVal::Const(Value::Text(t)) => Some(t),
-            RVal::Text(pieces) => pieces
+            V::Const(Value::Id { id, .. }) => Some(id),
+            V::Const(Value::Text(t)) => Some(t),
+            V::Text(pieces) => pieces
                 .iter()
                 .map(|p| match p {
                     Piece::Lit(t) => Some(t.as_str()),

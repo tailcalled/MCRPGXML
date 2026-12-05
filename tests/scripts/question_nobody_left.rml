@@ -5,7 +5,6 @@
 // run: 5 bo answer No
 // ticks: 8
 // expect: t=2
-// todo: the answer isn't shown like a spoken line
 component question_nobody_left() {
     <record/>
     pub state t: int = 0;

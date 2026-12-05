@@ -24,6 +24,8 @@ pub use storage::{Nbt, Storage};
 
 #[derive(Clone, Default)]
 pub struct Sim {
+    /// The last command run gave a result the sim doesn't model ([`UNMODELLED`]).
+    unmodelled: bool,
     pub functions: Rc<BTreeMap<String, Rc<Vec<String>>>>,
     pub scores: BTreeMap<(String, String), i32>,
     /// The objectives made so far: a command naming another one fails. (Until the first is made
@@ -340,7 +342,8 @@ impl End {
 /// (`max_command_sequence_length`), which is never what a test means.
 pub const MAX_STEPS: usize = 65_536;
 
-/// The result of a command whose result isn't modelled: it may not be stored.
+/// The result of a command whose result isn't modelled (it may not be stored): any number will do,
+/// [`Sim::unmodelled`] says it is one.
 const UNMODELLED: i32 = i32::MIN + 1;
 
 impl Sim {
@@ -1221,7 +1224,10 @@ impl Sim {
             ["bossbar" | "attribute" | "data", ..] => {
                 let who_name = self.name(who);
                 self.log.push(format!("{who_name}: {line}"));
-                Flow::Next(Some(UNMODELLED))
+                {
+                    self.unmodelled = true;
+                    Flow::Next(Some(UNMODELLED))
+                }
             }
             ["forceload", "add", _, _] => Flow::Next(Some(1)),
             ["kill", sel] if sel.starts_with("@e[") => {
@@ -1342,7 +1348,8 @@ impl Sim {
                     return Flow::Next(None);
                 }
                 if w[0] == "tellraw" {
-                    let text = self.render(line.splitn(3, ' ').nth(2).unwrap());
+                    let me = self.name(who);
+                    let text = self.render_as(line.splitn(3, ' ').nth(2).unwrap(), Some(&me));
                     for h in &hits {
                         if let Who::Player(p) = h {
                             self.chat.push((*p, text.clone()));
@@ -1351,12 +1358,18 @@ impl Sim {
                 }
                 let who_name = self.name(who);
                 self.log.push(format!("{who_name}: {line}"));
-                Flow::Next(Some(UNMODELLED))
+                {
+                    self.unmodelled = true;
+                    Flow::Next(Some(UNMODELLED))
+                }
             }
             ["particle" | "place" | "say", ..] => {
                 let who_name = self.name(who);
                 self.log.push(format!("{who_name}: {line}"));
-                Flow::Next(Some(UNMODELLED))
+                {
+                    self.unmodelled = true;
+                    Flow::Next(Some(UNMODELLED))
+                }
             }
             _ => panic!("sim doesn't know: {line}"),
         }
@@ -1584,6 +1597,7 @@ impl Sim {
                     let cmd = cmd.join(" ");
                     let mut last = Flow::Next(None);
                     for w in whos.clone() {
+                        self.unmodelled = false;
                         let r = match self.run(&cmd, w) {
                             Flow::Next(r) => r,
                             Flow::Nothing => {
@@ -1592,7 +1606,7 @@ impl Sim {
                             }
                             f => return f,
                         };
-                        if r == Some(UNMODELLED) {
+                        if std::mem::take(&mut self.unmodelled) {
                             let stored = into_storage.is_some()
                                 || into_block.is_some()
                                 || into_entity.is_some()
@@ -1832,31 +1846,39 @@ impl Sim {
                     ["title", _, rest] => rest.split_once(' ')?.1,
                     _ => return None,
                 };
-                Some(format!("{who}: {}", self.render(comp)))
+                Some(format!("{who}: {}", self.render_as(comp, Some(who))))
             })
             .collect()
     }
 
     /// A text component (the subset the compiler writes) as plain text.
     pub fn render(&self, comp: &str) -> String {
+        self.render_as(comp, None)
+    }
+
+    /// The same, sent by `me` (whose name a `{"selector":"@s"}` part shows).
+    pub fn render_as(&self, comp: &str, me: Option<&str>) -> String {
         let mut p = Json {
             s: comp.as_bytes(),
             i: 0,
         };
         let v = p.value();
         let mut out = String::new();
-        self.render_value(&v, &mut out);
+        self.render_value(&v, &mut out, me);
         out
     }
 
-    fn render_value(&self, v: &JsonV, out: &mut String) {
+    fn render_value(&self, v: &JsonV, out: &mut String, me: Option<&str>) {
         match v {
             JsonV::Str(s) => out.push_str(s),
-            JsonV::List(xs) => xs.iter().for_each(|x| self.render_value(x, out)),
+            JsonV::List(xs) => xs.iter().for_each(|x| self.render_value(x, out, me)),
             JsonV::Obj(kv) => {
                 let get = |k: &str| kv.iter().find(|(a, _)| a == k).map(|(_, v)| v);
                 if let Some(JsonV::Str(t)) = get("text") {
                     out.push_str(t);
+                } else if let Some(JsonV::Str(sel)) = get("selector") {
+                    assert_eq!(sel, "@s", "sim renders only the executor's name");
+                    out.push_str(me.unwrap_or("?"));
                 } else if let Some(JsonV::Obj(s)) = get("score") {
                     let f = |k: &str| match s.iter().find(|(a, _)| a == k) {
                         Some((_, JsonV::Str(x))) => x.clone(),

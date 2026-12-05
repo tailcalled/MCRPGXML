@@ -147,40 +147,40 @@ component mira() {
 
     state met: bool = false;
 
-    // `exclusive`: while she speaks, a second player (or a second click) starts nothing. What is
-    // only offered once she is done is forked, so talking to her again asks again: a player who
-    // walks off without choosing doesn't keep her from the others.
+    // A dialogue is just a function. `speaker: "line";` shows a line and waits until it's read;
+    // `choose` offers clickable options to the player who started the conversation.
+    // `exclusive`: one conversation at a time. Whoever talks to her while she waits for an answer
+    // is shown the open question too, and may answer it (a player who walks off without choosing
+    // doesn't keep her from the others); the answer is said aloud, for all to hear.
     exclusive fn talk() {
         if party.has(oswins_lantern) {
             mira: "Keep that flame close. It's the only one he trusted.";
-        } else if met {
+            return;
+        }
+        if met {
             mira: "Changed your mind?";
-            fork offer();
         } else {
             met = true;
             mira: "You're the apprentices? Father said you'd come sniffing round eventually.";
             mira: "He went up the Lantern Road forty days ago. The Murk followed him up the hill like a dog.";
-            fork offer();
         }
-    }
-
-    // A dialogue is just a function. `speaker: "line";` shows a line and waits until it's read;
-    // `choose` offers clickable options to the player who started the conversation.
-    // `restarting`: asked again, the last offer is withdrawn.
-    restarting fn offer() {
-        choose {
-            "We're going after him." => {
-                #oswins_chest.unlock();
-                mira: "Then take his lantern. It's in the back. Don't drop it in a bog.";
-                mira: "There's bread in that chest too, and a little coin. Nell at the Last Wick sells more.";
-                #the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");
-            },
-            "What is the Murk, exactly?" => {
-                mira: "Fog that thinks. It came up out of the bay the night the beacon went out.";
-                mira: "Lamplight hurts it. That's all anyone knows for certain.";
-                offer();
-            },
-            "Not yet." => {},
+        let asking = true;
+        while asking {
+            asking = false;
+            choose {
+                "We're going after him." => {
+                    #oswins_chest.unlock();
+                    mira: "Then take his lantern. It's in the back. Don't drop it in a bog.";
+                    mira: "There's bread in that chest too, and a little coin. Nell at the Last Wick sells more.";
+                    #the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");
+                },
+                "What is the Murk, exactly?" => {
+                    mira: "Fog that thinks. It came up out of the bay the night the beacon went out.";
+                    mira: "Lamplight hurts it. That's all anyone knows for certain.";
+                    asking = true;
+                },
+                "Not yet." => {},
+            }
         }
     }
 }

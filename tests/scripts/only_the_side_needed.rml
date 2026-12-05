@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: t=1246901 r=7
-// todo: calls with effects on the right of `&&` and `||`, and in `??` and `if`, are left out
 component only_the_side_needed() {
     <record/>
     pub state t: int = 0;

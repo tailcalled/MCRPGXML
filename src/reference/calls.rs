@@ -9,7 +9,7 @@
 //! | `concurrent` (or none) | a call of its own | a call of its own |
 //! | `exclusive` | ignored, its caller goes on | ignored, its caller goes on |
 //! | `queued` | runs when the running one ends; its caller waits | runs when the running one ends, before that one's caller goes on; its own caller goes on at once |
-//! | `restarting` | the running one is cancelled with everything it waits for, whoever waited for it goes on; a call cancelled while a piece of it runs stops at the end of that piece | the running one stops there and then, with everything it waits for, and the new one runs in its place |
+//! | `restarting` | the running one is cancelled with everything it waits for, whoever waited for it goes on; a call cancelled while a piece of it runs stops there and then | the running one stops there and then, with everything it waits for, and the new one runs in its place |
 //!
 //! "Everything it waits for" are the calls it made; what it only *started* (`emit`, `fork`, a
 //! `when`) isn't waited for and goes on.
@@ -62,7 +62,7 @@ pub(super) struct Call<'a> {
     in_line: bool,
     /// A call of a function that never waits, stopped where it is.
     cancelled: bool,
-    /// A call that can wait, cancelled while a piece of it runs: it ends with that piece.
+    /// A call that can wait, cancelled while a piece of it runs: it stops there.
     doomed: bool,
     value: Option<Value>,
 }
@@ -194,7 +194,7 @@ impl<'a> Machine<'a> {
             .filter(|id| {
                 self.calls
                     .get(id)
-                    .is_some_and(|c| c.unit == s.unit && !c.cancelled)
+                    .is_some_and(|c| c.unit == s.unit && !c.cancelled && !c.doomed)
             })
             .collect();
         if !running.is_empty() {
@@ -219,7 +219,7 @@ impl<'a> Machine<'a> {
             if self.stack.iter().any(|id| {
                 self.calls
                     .get(id)
-                    .is_some_and(|c| c.unit == unit && !c.cancelled)
+                    .is_some_and(|c| c.unit == unit && !c.cancelled && !c.doomed)
             }) {
                 // An outer call is still running: it is that one's line.
                 self.line.entry(unit.clone()).or_default().push_front(next);
@@ -242,10 +242,12 @@ impl<'a> Machine<'a> {
         self.stack.pop();
         let call = self.calls.remove(&id);
         match r {
-            Err(Halt::Cancelled) if call.as_ref().is_some_and(|c| c.cancelled) => Ok(None),
+            Err(Halt::Cancelled) if call.as_ref().is_some_and(|c| c.cancelled || c.doomed) => {
+                Ok(None)
+            }
             Err(h) => Err(h),
             Ok(_) => match call {
-                Some(c) if c.value.is_none() && c.ret.is_some() && !c.cancelled => {
+                Some(c) if c.value.is_none() && c.ret.is_some() && !c.cancelled && !c.doomed => {
                     self.unsupported(src.block.span, "a function that ends without its result")
                 }
                 c => Ok(c.and_then(|c| c.value)),
@@ -270,10 +272,11 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Stops evaluating if the call being run was cancelled by what it just did.
+    /// Stops evaluating if the call being run was cancelled by what it just did (a call that
+    /// can wait stops at once too: docs/proposals/script-ir.md, "Rulings").
     fn still(&self, id: u32) -> Result<(), Halt> {
         match self.calls.get(&id) {
-            Some(c) if c.cancelled => Err(Halt::Cancelled),
+            Some(c) if c.cancelled || c.doomed => Err(Halt::Cancelled),
             _ => Ok(()),
         }
     }
@@ -328,7 +331,8 @@ impl<'a> Machine<'a> {
             .collect()
     }
 
-    /// A call of a function that can wait: it begins when its turn comes ([`Machine::drain`]).
+    /// A call of a function that can wait: it runs at once, up to its first wait (a `queued` one
+    /// waits its turn instead).
     fn start_waiting(&mut self, s: Start, src: Source<'a>) -> Result<(), Halt> {
         let running = self.calls_of(&s.unit);
         let mut in_line = false;
@@ -358,14 +362,13 @@ impl<'a> Machine<'a> {
         let id = self.new_call(s, src);
         if in_line {
             self.calls.get_mut(&id).unwrap().in_line = true;
-        } else {
-            self.ready.insert(id);
+            return Ok(());
         }
-        Ok(())
+        self.resume(id)
     }
 
-    /// Ends a call that can wait, and the calls it waits for. One whose piece is running goes on
-    /// to the end of that piece.
+    /// Ends a call that can wait, and the calls it waits for. One whose piece is running stops
+    /// there and then.
     fn cancel(&mut self, id: u32) {
         let inner: Vec<u32> = self
             .calls
@@ -433,12 +436,18 @@ impl<'a> Machine<'a> {
         self.stack.push(id);
         let r = self.piece(id);
         self.stack.pop();
-        let ended = r?;
+        let ended = match r {
+            // Cancelled while its piece ran: it stops here.
+            Err(Halt::Cancelled) if self.calls.get(&id).is_none_or(|c| c.doomed) => true,
+            r => r?,
+        };
         let Some(c) = self.calls.get(&id) else {
             return Ok(());
         };
         if c.doomed {
+            // A call it waited for may have let it go on meanwhile: it doesn't any more.
             self.calls.remove(&id);
+            self.ready.remove(&id);
         } else if ended {
             let (unit, waiter, queued) =
                 (c.unit.clone(), c.waiter, c.policy == Some(Policy::Queued));

@@ -1,0 +1,14 @@
+// A sum that lands on -2147483647 (the simulator once used it as a marker) is a number like any other.
+// run: 0 server go
+// ticks: 0
+// expect: p=-2147483647
+component sum_near_the_sentinel() {
+    <record/>
+    pub state p: int = 2;
+    pub fn h() -> int {
+        return p + 2147483647;
+    }
+    pub fn go() {
+        p = h();
+    }
+}

@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: product=600 quotient=150 difference=100
-// todo: `real * real` and `real / real` use one call's result score for both
 component real_times_two_calls() {
     <record/>
     pub state product: real = 0.0;
