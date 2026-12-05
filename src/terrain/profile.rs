@@ -17,7 +17,8 @@
 //! road runs along), then again with the shaped land as the wish everywhere nothing else is
 //! asked for, so the road follows the ground instead of cutting through it. The result is in
 //! whole blocks plus a **slab row** at each step: the one row of road just below a one-block
-//! step gets a bottom slab, so the road never needs a jump and slabs never run along it.
+//! step gets a bottom slab, so the road never needs a jump and slabs never run along it. A deck is
+//! the exception: it is slabs all along, half a block above the water's level ([`deck_levels`]).
 
 use crate::syntax::diag::Diagnostic;
 
@@ -45,8 +46,7 @@ struct Need {
 /// The road's surface, per route point, in half blocks (`2 * y`; odd values have a bottom slab
 /// on the block below). `ground`, if given, is the land's height along the road, wished for
 /// wherever no landform asks for a level. Where the road is a `deck` (per point; may be shorter) it
-/// wants to be a block above a marsh's water, and (with the `ground`, when its water's level is known)
-/// above a lake's it crosses. `Err` holds gradient errors.
+/// wants to be at its [`deck_levels`]. `Err` holds gradient errors.
 pub fn profile(
     route: &[(i32, i32)],
     landforms: &[Landform],
@@ -68,14 +68,10 @@ pub fn profile(
                 Some(r) => r,
                 None => continue,
             },
-            Form::Basin => {
-                let over = |r: &(usize, usize)| deck.get(r.0..=r.1.min(n - 1));
-                match crossed(route, lf).filter(|r| over(r).is_some_and(|d| d.contains(&true))) {
-                    // (Its shore wanders a little beyond its footprint.)
-                    Some((a, b)) => (a.saturating_sub(SHORE), b + SHORE),
-                    None => continue,
-                }
-            }
+            Form::Basin => match over_basin(route, lf, deck) {
+                Some(r) => r,
+                None => continue,
+            },
             _ => lf.along,
         };
         let (hard, level) = match lf.form {
@@ -202,7 +198,8 @@ pub fn profile(
             smooth[i] = filled[i];
         }
     }
-    // Whole blocks; neighbours differ by at most one block.
+    // Whole blocks; neighbours differ by at most one block. (A deck is half a block above the water,
+    // not a whole one: worked out as a whole one like any road, and lowered at the end.)
     let mut y: Vec<i32> = smooth
         .iter()
         .map(|v| (v.round() as i32).max(SEA_LEVEL + 1))
@@ -216,12 +213,61 @@ pub fn profile(
         }
     }
     // A slab on the row just below each step, uphill or down.
+    let step = |i: usize| (i + 1 < n && y[i + 1] > y[i]) || (i > 0 && y[i - 1] > y[i]);
+    let decks = deck_levels(route, landforms, deck, ground.is_some());
     Ok((0..n)
         .map(|i| {
-            let step = (i + 1 < n && y[i + 1] > y[i]) || (i > 0 && y[i - 1] > y[i]);
-            2 * y[i] + i32::from(step)
+            // (Not beside a step up from here, whose slab would be a whole block higher.)
+            let near = i.saturating_sub(1)..=(i + 1).min(n - 1);
+            let clear = near.into_iter().all(|j| !step(j) || y[j] < y[i]);
+            match decks[i] {
+                Some(d) if clear && 2 * y[i] == d + 1 => d,
+                _ => 2 * y[i] + i32::from(step(i)),
+            }
         })
         .collect())
+}
+
+/// The route points at which a basin holds the road: where it crosses the basin on a deck, and its shore.
+fn over_basin(route: &[(i32, i32)], lf: &Landform, deck: &[bool]) -> Option<(usize, usize)> {
+    let (a, b) = crossed(route, lf)?;
+    let on_deck = deck.iter().skip(a).take(b + 1 - a).any(|&d| d);
+    // (Its shore wanders a little beyond its footprint.)
+    on_deck.then(|| (a.saturating_sub(SHORE), b + SHORE))
+}
+
+/// Per route point, the surface of a deck there in half blocks, where the road is a `deck` and water is
+/// meant to be under it: half a block above the water's topmost block, so that its boards are bottom slabs
+/// resting on the water. That is as high as somebody in the water can climb without help: a swimmer who
+/// pushes against an edge is lifted to between 1.59 and 1.89 blocks above the bottom of the topmost block of
+/// water (`terrain/tests/player.rs` works it out from the game's rules), so onto 1.5, never onto 2.
+/// A lake's level counts only if it is `known`.
+pub fn deck_levels(
+    route: &[(i32, i32)],
+    landforms: &[Landform],
+    deck: &[bool],
+    known: bool,
+) -> Vec<Option<i32>> {
+    let mut out = vec![None; route.len()];
+    for lf in landforms {
+        let (water, along) = match lf.form {
+            Form::Wetland if lf.wraps_area => (lf.top, Some(lf.along)),
+            Form::Basin if lf.water && known => (lf.top, over_basin(route, lf, deck)),
+            Form::Flats => (SEA_LEVEL, Some(lf.along)),
+            _ => continue,
+        };
+        let Some((a, b)) = along else { continue };
+        for (o, _) in out
+            .iter_mut()
+            .zip(deck)
+            .take(b + 1)
+            .skip(a)
+            .filter(|(_, d)| **d)
+        {
+            *o = Some(2 * water + 1);
+        }
+    }
+    out
 }
 
 /// An access road's surface per point, in half blocks as [`profile`] gives it (odd: a bottom

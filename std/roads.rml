@@ -44,27 +44,25 @@ component along(every: int, side: RoadSide = "both", offset: int = 0, room: int 
 // `path_mix` on side paths and village streets), a `border` along both edges, slabs (`step`) where
 // it climbs, bridges of `planks` with a `rail` over rivers; and what its `<along>`s put beside it.
 //
-// With `deck` it crosses any other water on a deck, a block above it: `planks`, `patch_share` of them
-// other boards (`patches`), on `pile`s down to the bed, with steps up out of the water on both
-// sides every `steps` blocks or so (0: none). `worn` of 0 to 1: boards that have sunk half a block,
-// or broken off and lie in the water (one can always step over or through). On land it is a road
-// like any other.
+// With `deck` it crosses any other water on a deck, flat and half a block above it, so that whoever falls
+// in climbs out anywhere: `planks` (as slabs) between pairs of `pile`s that stand on the bed, every 4 blocks
+// or so, and a beam under each edge. On land it is a road like any other. It is as good as new, unless
+// `worn` (0 to 1) says otherwise: in places a board or two is missing at the edge, some piles have broken
+// off, and here and there a length of railing (`rail`) is still up. With `patch`, a few boards in a row
+// have been replaced by that wood now and then.
 component road(width: int = road.width, winding: real = 1.0,
                surface: Block = palette.path, step: Block = slab(surface),
                mix: [Block] = [], path_mix: [Block] = mix, mix_share: real = 0.18,
                border: Block? = none,
                planks: Block = palette.floor, rail: Block = palette.post,
-               deck: bool = false, pile: Block = palette.frame, steps: int = 11,
-               patches: [Block] = [], patch_share: real = 0.2, worn: real = 0.0,
+               deck: bool = false, pile: Block = palette.frame, patch: Block? = none, worn: real = 0.0,
                children: [along] = []) {
     <road_bed ref="bed" road.width={width} width={if border == none { width } else { width + 2 }}
               winding={winding} deck={deck}>{children}</road_bed>
 
     fn build(box: Box, roads: Roads) {
         let edge = border;
-        let row = -1;
-        let board = planks;
-        let sunk = false;
+        // Bridges, the paving and its border; the boards of a deck: below.
         for c in roads.cells {
             let here = box.at(c);
             if c.bridge {
@@ -89,23 +87,7 @@ component road(width: int = road.width, winding: real = 1.0,
                 if c.half {
                     here.set(0, 0, 0, step);
                 }
-            } else if c.out == 0 {
-                // A deck's boards lie across it: the next one is perhaps another wood's, or sunk. Here and
-                // there a piece of one has broken off and lies in the water.
-                if c.distance != row {
-                    row = c.distance;
-                    board = if patches.len() > 0 && chance(patch_share) { one_of(patches, planks) } else { planks };
-                    sunk = chance(worn * 0.25);
-                }
-                if c.half {
-                    here.set(0, -1, 0, board);
-                    here.set(0, 0, 0, slab(board));
-                } else if chance(worn * 0.1) {
-                    here.set(0, -2, 0, slab(board, top: true));
-                } else {
-                    here.set(0, -1, 0, if sunk { slab(board) } else { board });
-                }
-            } else if c.out == 1 && edge != none {
+            } else if c.out == 1 && edge != none && !c.deck {
                 here.set(0, -1, 0, edge);
                 if c.half {
                     here.set(0, 0, 0, slab(edge));
@@ -113,60 +95,118 @@ component road(width: int = road.width, winding: real = 1.0,
             }
         }
         let border_width = if edge == none { 0 } else { 1 };
-        // What a deck stands on, and the steps up to it: all a few blocks apart, and from what stands
-        // along it, so that nobody who falls in ends up between two posts.
-        for s in roads.stretches {
-            let left_since = steps / 2;
-            let right_since = 0;
-            for d in s.start..s.end {
-                left_since += 1;
-                right_since += 1;
-                let middle = s.at(d, side: "center");
-                if middle != none && middle.deck {
-                    if d % 4 == 1 && width != 3 {
-                        box.at(middle).footing(0, -2, 0, pile);
+        if deck {
+            // It has pairs of piles evenly between the things along the road (the first `along`'s).
+            let from = 0;
+            let every = 0;
+            for a in bed.children {
+                if every == 0 {
+                    from = a.phase;
+                    every = a.step;
+                }
+            }
+            if every < 8 {
+                every = 4;
+            }
+            // Its boards, and the beams they lie on along its edges. Down the road, now and then: boards that were
+            // replaced (from `mend` to `mended`), boards missing at one edge, sometimes the beam too (from `gap`
+            // to `closed`), and some railing that is still up, from pile to pile.
+            let row = 0;
+            let mend = 0;
+            let mended = 0;
+            let gap = 0;
+            let closed = 0;
+            let gap_side = Side.left;
+            let beam_gone = true;
+            let rail_from = 0;
+            let rail_to = 0;
+            let by_piles = false;
+            let rail_side = Side.right;
+            for c in roads.cells {
+                let d = c.distance;
+                if c.deck && (mended == 0 || d < row) {
+                    mend = d + 8~20;
+                    mended = mend + 3~5;
+                    gap = d + 6~16;
+                    closed = gap + 2~3;
+                    rail_from = d + 8~30;
+                    rail_to = 0;
+                }
+                if c.deck {
+                    row = d;
+                    if d >= mended {
+                        mend = mended + 16~34;
+                        mended = mend + 3~5;
                     }
-                    // How far along the road the nearest thing is that stands along it.
-                    let room = 9;
-                    for a in bed.children {
-                        let past = ((d - a.phase) % a.step + a.step) % a.step;
-                        let gap = if past < a.step - past { past } else { a.step - past };
-                        if gap < room {
-                            room = gap;
+                    if d >= closed {
+                        gap = closed + 12~36;
+                        closed = gap + 1~3;
+                        gap_side = if chance(0.5) { Side.left } else { Side.right };
+                        beam_gone = chance(0.5);
+                    }
+                    // (It starts and ends at a pair of piles.)
+                    if d > rail_to && rail_to > 0 && by_piles {
+                        rail_from = d + 25~60;
+                        rail_to = 0;
+                        rail_side = if chance(0.5) { Side.left } else { Side.right };
+                    }
+                    by_piles = ((d - from) % every + every) % every * (every / 4) % every < every / 4;
+                    if d >= rail_from && rail_to == 0 && by_piles {
+                        rail_to = d + 6~9;
+                    }
+                }
+                let here = box.at(c);
+                if c.deck && c.out <= border_width {
+                    let board = if c.out == 1 { edge ?? planks } else if d >= mend { patch ?? planks } else { planks };
+                    // (One can always walk round it: the middle and the other side are there.)
+                    let missing = worn > 0.0 && width > 1 && d >= gap && c.out == 0 && c.edge && c.half && c.clear > 3
+                        && c.side == gap_side;
+                    if !missing {
+                        if c.half {
+                            here.set(0, 0, 0, slab(board));
+                        } else {
+                            here.set(0, -1, 0, slab(board, top: true));
                         }
                     }
-                    for side in [Side.left, Side.right] {
-                        let left = side == Side.left;
-                        let since = if left { left_since } else { right_since };
-                        let top = s.at(d, side: side, out: border_width + 1);
-                        let foot = s.at(d, side: side, out: border_width + 2);
-                        // (Near its ends one goes ashore.)
-                        let before = s.at(d - 4, side: side, out: border_width + 1);
-                        let after = s.at(d + 4, side: side, out: border_width + 1);
-                        let open = before != none && before.deck && after != none && after.deck;
-                        if top != none && top.deck {
-                            if steps > 0 && since >= steps && d % 2 == 1 && room > 2 && open && foot != none && foot.deck {
-                                let up = if left { "east" } else { "west" };
-                                // (Beside them a board at the water, not a corner to be stuck in.)
-                                for e in [-1, 1] {
-                                    let by = s.at(d + e, side: side, out: border_width + 1);
-                                    if by != none && by.deck {
-                                        box.at(by).set(0, -2, 0, slab(planks, top: true));
-                                    }
+                    let beam = if border_width == 0 { c.edge } else { c.out == 1 };
+                    if beam && c.half && c.water && !(missing && beam_gone) {
+                        here.set(0, -1, 0, slab(planks, top: true), waterlogged: true);
+                    }
+                } else if c.deck && c.out == border_width + 1 && c.half && worn > 0.0 && width > 1
+                    && c.side == rail_side && rail_to > 0 && c.clear > 4 {
+                    // (Its last bit hangs on by the lower rail.)
+                    here.set(0, 0, 0, rail);
+                    if d < rail_to {
+                        here.set(0, 1, 0, rail);
+                    }
+                }
+            }
+            // The piles: one on either side, down to the bed, half a block higher than the boards.
+            for s in roads.stretches {
+                for d in s.start..s.end {
+                    let middle = s.at(d, side: "center");
+                    let past = ((d - from) % every + every) % every;
+                    if middle != none && middle.deck && past * (every / 4) % every < every / 4
+                        && (middle.kind != RoadKind.path || middle.clear > 2) {
+                        // (What stands along the road there has its own post.)
+                        let by_left = false;
+                        let by_right = false;
+                        for a in bed.children {
+                            for e in -1..2 {
+                                if (d + e - a.phase) % a.step == 0 {
+                                    let turn = (d + e) / a.step % 2 == 0;
+                                    by_left = by_left || a.on_left && (!a.in_turn || turn);
+                                    by_right = by_right || a.on_right && (!a.in_turn || !turn);
                                 }
-                                box.at(top).footing(0, -2, 0, pile);
-                                box.at(top).set(0, -1, 0, stairs(planks), facing: up);
-                                box.at(foot).footing(0, -3, 0, pile);
-                                box.at(foot).set(0, -2, 0, stairs(planks), facing: up);
-                                if left {
-                                    left_since = 0;
-                                } else {
-                                    right_since = 0;
-                                }
-                            } else if d % 4 == 1 && room > 4 && since > 4 && (steps < 1 || since < steps - 2) && !chance(worn * 0.3) {
-                                // (Some piles stand up above the boards.)
-                                box.at(top).footing(0, if chance(0.35) { 0 } else { -1 }, 0, pile);
                             }
+                        }
+                        let l = s.at(d, side: "left", out: border_width + 1);
+                        if l != none && l.deck && !by_left {
+                            box.at(l).footing(0, if chance(worn * 0.15) { -1 } else { 0 }, 0, pile);
+                        }
+                        let r = s.at(d, side: "right", out: border_width + 1);
+                        if r != none && r.deck && !by_right {
+                            box.at(r).footing(0, if chance(worn * 0.15) { -1 } else { 0 }, 0, pile);
                         }
                     }
                 }
@@ -204,29 +244,16 @@ component road(width: int = road.width, winding: real = 1.0,
             }
         }
     }
-
-    // One of `blocks` (`or` if there are none).
-    fn one_of(blocks: [Block], or: Block) -> Block {
-        let n = 0~(if blocks.len() > 0 { blocks.len() - 1 } else { 0 });
-        for b in blocks {
-            if n == 0 {
-                return b;
-            }
-            n -= 1;
-        }
-        return or;
-    }
 }
 
 // A boardwalk: a deck wherever there is water, else a road like any other (docs/LAYOUT.md, "Decks").
 // It takes the same `road.*` properties as the default road, so what stands along the map's roads stands
 // along it too: `<area road={<boardwalk/>}>`.
-component boardwalk(planks: Block = palette.floor, pile: Block = palette.frame, steps: int = 11,
-                    patches: [Block] = [], patch_share: real = 0.2, worn: real = wear,
+component boardwalk(planks: Block = palette.floor, pile: Block = palette.frame, rail: Block = palette.post,
+                    patch: Block? = none, worn: real = 0.0,
                     thing: Prop? = road.thing) {
     <road deck winding={road.winding} border={road.border} mix={road.mix ?? []} mix_share={road.mix_share}
-          planks={planks} pile={pile} steps={steps}
-          patches={patches} patch_share={patch_share} worn={worn}>
+          planks={planks} pile={pile} rail={rail} patch={patch} worn={worn}>
         {% if thing != none %}<along every={road.every} side={road.side}>{thing}</along>{% endif %}
     </road>
 }

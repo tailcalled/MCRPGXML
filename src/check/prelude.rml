@@ -173,7 +173,7 @@ native component turn(dir: TurnDir? = none, angle: int = 90, align: Snap? = none
 // `width` blocks of levelled, clear ground across (odd; at least the paving's, which is
 // `road.width` as it is here), wider by the widest `<verge>` in it on both sides; and how much it
 // winds (0 straight, 1 as usual). With `deck` it is a deck where it meets water (a marsh, a lake,
-// shallows): the water runs on under it and the road keeps a block above it. It has no blocks: a
+// shallows): the water runs on under it and the road keeps half a block above it. It has no blocks: a
 // component's build draws them.
 native component road_bed(width: int, winding: real = 1.0, deck: bool = false,
                           children: [Record] = []) -> Road;
@@ -470,11 +470,15 @@ native let Stretch.end: int;
 native fn Stretch.at(distance: int, side: Side = Side.center, out: int = 1) -> Spot?;
 native let Spot.kind: RoadKind;
 native let Spot.out: int;       // 0 on the paving, 1 the first column beside it, ...
-native let Spot.half: bool;     // the road is half a block higher here (a slab's height): it climbs
+native let Spot.side: Side;     // left or right of the road's middle, looking along it, or its `center`
+native let Spot.edge: bool;     // paving, with none beside it: the outermost blocks on both sides
+native let Spot.half: bool;     // the road is half a block higher here (a slab's height): it climbs, or is a deck
 native let Spot.bridge: bool;   // a river is under the road, and no ground to replace
 // The road is a deck here (`<road_bed deck>`): there is nothing under it but what its build draws, posts
 // (`box.footing`) down to the bed included. Beside the paving: at the deck's level, over water or low ground.
+// It is `half`, a slab at height 0, half a block above the water (whole only where it climbs to the land).
 native let Spot.deck: bool;
+native let Spot.water: bool;    // the block under it (height -1) is water
 native let Spot.under: bool;    // inside a mountain
 // How far along the road the nearest thing that interrupts it is: another road, something standing
 // on the road (a gate), a bridge, a tunnel's mouth. 0 at one.

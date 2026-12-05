@@ -62,12 +62,18 @@ pub struct Cell {
     pub kind: RoadKind,
     /// 0 on the paving, else the how many-th column beside it.
     pub out: i32,
+    /// Which side of the road's middle it is on, looking along it: -1 left, 1 right, 0 the middle.
+    pub side: i32,
+    /// Paving, and the next column isn't.
+    pub edge: bool,
     /// The road is half a block higher here (it climbs).
     pub half: bool,
     /// Over a river: there is no ground.
     pub bridge: bool,
     /// The road is a deck here: there is nothing under it, or (beside it) at its level.
     pub deck: bool,
+    /// The block under `at` is water.
+    pub water: bool,
     /// Inside a mountain.
     pub under: bool,
     /// How far along the road the nearest thing that interrupts it is.
@@ -610,7 +616,11 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
     let mut add = |owner: &Path, kind: RoadKind, at: Option<(usize, usize)>, c: Cell| {
         let mut c = Cell { kind, ..c };
         if let Some((l, k)) = at {
-            c.dir = dir_of(tangent(&lines[l].points, k));
+            let (tx, tz) = tangent(&lines[l].points, k);
+            c.dir = dir_of((tx, tz));
+            let (x, z) = lines[l].points[k];
+            let across = (c.at.z - z) as f32 * tx - (c.at.x - x) as f32 * tz;
+            c.side = i32::from(across > 0.4) - i32::from(across < -0.4);
             c.clear = along[l].clear[k];
             c.distance = along[l].dist[k];
             c.point = k;
@@ -626,9 +636,15 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         dir: Dir::North,
         kind: RoadKind::Street,
         out,
+        side: 0,
+        edge: out == 0
+            && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|(dx, dz)| !paved.contains_key(&(at.x + dx, at.z + dz))),
         half: false,
         bridge: false,
         deck: false,
+        water: ground.water_y(at.x, at.z) == Some(at.y - 1),
         under: false,
         clear: 0,
         distance: 0,
@@ -663,11 +679,13 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         for out in 0..=(*beside).max(least) {
             for &((x, z), from) in &ring {
                 let p = &paved[&from];
-                // (Beside a deck: at its level.)
-                let up = on_deck(from).then(|| ground.stand_y(from.0, from.1));
-                let here = ground.stand_y(x, z);
+                // (Beside a deck: at its level. Its boards are slabs, half a block up.)
+                let up = on_deck(from).then(|| ground.stand_y(from.0, from.1) - 1);
+                let here = ground.stand_y(x, z) - i32::from(up.is_some() && out == 0);
+                let wet = ground.water_y(x, z).is_some();
                 let cell = Cell {
-                    deck: up.is_some_and(|y| out == 0 || here < y),
+                    half: up.is_some(),
+                    deck: up.is_some_and(|y| out == 0 || here < y || here == y && wet),
                     ..plain(BlockPos::new(x, up.unwrap_or(here).max(here), z), out)
                 };
                 if cell.deck || out <= *beside {

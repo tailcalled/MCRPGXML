@@ -1,8 +1,8 @@
 //! A careful player for tests, on the real blocks: unlike [`super::walk`], which errs towards reaching
 //! too much, this one errs towards too little, so "can get there" and "can get back" hold in the game. It
 //! steps and jumps one block up (a fence is one and a half), falls any height, needs the room for its body (1.8),
-//! wades on the bed, floats at the surface of deeper water and gets out of it only onto what is level
-//! with the surface, and climbs ladders.
+//! wades on the bed, floats at the surface of deeper water, gets out of either onto what is half a block
+//! above the surface's block at most ([`out_of_water`] works that out), and climbs ladders.
 //!
 //! Heights are in half blocks.
 
@@ -39,6 +39,7 @@ fn shape(world: &World, p: BlockPos) -> (i32, i32) {
         "cobweb",
         "blue_orchid",
         "lily_of_the_valley",
+        "light",
         "brown_mushroom",
         "red_mushroom",
     ];
@@ -80,7 +81,9 @@ impl Player {
                 b.id().trim_start_matches("minecraft:").to_string()
             };
             for y in y0..y1 {
-                p.wet[i * (y1 - y0) as usize + (y - y0) as usize] = id(y) == "water";
+                // (Seagrass is water with something in it.)
+                p.wet[i * (y1 - y0) as usize + (y - y0) as usize] =
+                    matches!(id(y).as_str(), "water" | "seagrass");
                 let (a, b) = shape(world, BlockPos::new(x, y, z));
                 for h in a..b {
                     let k = 2 * (y - y0) + h;
@@ -144,6 +147,19 @@ impl Player {
         out
     }
 
+    /// Whether feet at `f` on a column are at the bottom of the topmost block of water.
+    fn in_water(&self, i: usize, f: i32) -> bool {
+        let wet = |y: i32| self.wet[i * self.high as usize / 2 + (y - self.y0) as usize];
+        f % 2 == 0 && wet(f.div_euclid(2)) && !wet(f.div_euclid(2) + 1)
+    }
+
+    /// How high the ground is on a column, for feet from `lo` to `hi`.
+    pub fn top(&self, x: i32, z: i32, lo: i32, hi: i32) -> Option<i32> {
+        let i = self.idx(x, z)?;
+        let mut there = self.feet[i].iter().map(|f| f.0);
+        there.rfind(|f| (lo..=hi).contains(f))
+    }
+
     /// Where a player at `(i, f)` can go in one move.
     fn moves(&self, i: usize, (f, ladder): (i32, bool)) -> Vec<(usize, i32)> {
         let (x, z) = self.xz(i);
@@ -162,7 +178,9 @@ impl Player {
             for &(g, _) in &self.feet[j] {
                 let up = g.max(f);
                 let way = |k: usize, from: i32| (from..up + 4).all(|h| !self.is_full(k, h));
-                if g <= f + 2 && way(i, f) && way(j, g) {
+                // (At the water's surface, or wading a block below it.)
+                let high = if self.in_water(i, f) { 3 } else { 2 };
+                if g <= f + high && way(i, f) && way(j, g) {
                     out.push((j, g));
                 }
             }
@@ -246,5 +264,72 @@ impl Player {
             .zip(dist)
             .filter(|(_, d)| *d != usize::MAX)
             .collect()
+    }
+}
+
+/// Whether somebody in water gets onto something `top` blocks above the bottom of the water's topmost
+/// block, by pushing against it with the jump key held: the game's own movement, tick by tick (26.3's
+/// `LivingEntity.travelInWater`, `jumpInLiquid`, `jumpOutOfFluid`). `depth` is how deep the water is, `gap`
+/// how far away they set out, `y` how high their feet are then and `vy` how fast they rise.
+pub fn out_of_water(top: f64, depth: i32, gap: f64, y: f64, vy: f64) -> bool {
+    const SURFACE: f64 = 8.0 / 9.0;
+    let bed = f64::from(1 - depth);
+    let (mut x, mut y, mut vx, mut vy) = (-gap, y.max(bed), 0.0f64, vy);
+    let mut on_ground = y <= bed;
+    for _ in 0..200 {
+        let deep = SURFACE - y;
+        if deep > 0.4 || deep > 0.0 && !on_ground {
+            vy += 0.04;
+        } else if on_ground {
+            vy = 0.42;
+        }
+        vx += 0.02 * 0.98;
+        let was = y;
+        y = (y + vy).max(bed);
+        on_ground = vy < 0.0 && y <= bed;
+        // Against it, or above it and over its edge.
+        let against = x + vx > 0.0 && y < top;
+        if !against && x + vx > 0.0 {
+            return true;
+        }
+        if on_ground && against && top - y <= 0.6 {
+            return true;
+        }
+        x = if against { 0.0 } else { x + vx };
+        if against {
+            vx = 0.0;
+        }
+        if on_ground {
+            vy = 0.0;
+        }
+        if deep > 0.0 {
+            vx *= 0.8;
+            vy = vy * 0.8 - 0.005;
+            // Where there is no water 0.6 further up, the edge pushes them out.
+            if against && was + 0.6 + vy >= 1.0 {
+                vy = 0.3;
+            }
+        } else {
+            vx *= 0.91;
+            vy = (vy - 0.08) * 0.98;
+        }
+    }
+    false
+}
+
+#[test]
+fn one_gets_out_of_the_water_half_a_block_up_and_no_higher() {
+    for depth in 1..5 {
+        for gap in 0..20 {
+            for from in 0..20 {
+                let (gap, y) = (f64::from(gap) * 0.05, f64::from(from) * 0.05);
+                for vy in [-0.3, -0.1, 0.0, 0.1, 0.2] {
+                    let onto = |top: f64| out_of_water(top, depth, gap, y, vy);
+                    let what = format!("{depth} deep, {gap} away, feet at {y}, rising {vy}");
+                    assert!(onto(1.0) && onto(1.5), "{what}");
+                    assert!(!onto(2.0), "{what}");
+                }
+            }
+        }
     }
 }

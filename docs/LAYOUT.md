@@ -249,9 +249,10 @@ side (the widest counts; `<along>` is a record with one), and the paving is `roa
 - an area along the map's road: its stretch, its half of the roads to its neighbours, and the access
   roads off it; or a side path; or a village's streets (cells only: they have no line yet);
 - `roads.cells`: every column of the strip, along the road and from the middle out, each a `Spot`:
-  `out` (0 on the paving, 1 the first column beside it...), `half` (the road is half a block up: it
-  climbs), `bridge` (a river under it: draw its deck; there is one column of it beside the paving whatever
-  the bed, for a rail), `deck` ("Decks", below), `distance` (how far along its stretch), `under` (inside a mountain), `kind` (`road`, `access`, `path`, `street`) and
+  `out` (0 on the paving, 1 the first column beside it...), `side` (left, right, center) and `edge` (paving with none
+  beside it), `half` (the road is half a block up: it climbs, or is a deck), `bridge` (a river under it: draw its deck; there is one column of it beside the paving whatever
+  the bed, for a rail), `deck` ("Decks", below), `distance` (how far along its stretch), `under` (inside a mountain), `water` (the block
+  under it is water), `kind` (`road`, `access`, `path`, `street`) and
   `clear`, the blocks along the road to the nearest thing that interrupts it: another road, something
   standing on it, a bridge, a tunnel's mouth;
 - `roads.stretches`: its lines, with `kind`, `start` and `end` in blocks along them. The map's road
@@ -299,25 +300,37 @@ import "std/roads.rml";
 
 - **`<boardwalk>`** is to `<road deck>` what `<simple_road>` is to `<road>`: it reads the same `road.*` properties, so
   the lamps of a map stand along it as they do along its other roads. Its wood is `palette.floor` (`planks`), what it
-  stands on `palette.frame` (`pile`), its `worn` the inherited `wear`.
-- **`<road deck>`** has the same and everything else `<road>` has. `planks` (also the deck of a river's bridge), with
-  `patch_share` of the boards other woods (`patches`); `worn`, 0 to 1: boards sunk half a block, and pieces broken off, which
-  lie in the water a step down, so there is always a way over or through; `steps`: about every that many blocks, on each side,
-  stairs down into the water (0: none); a `border` is an edge beam on the deck.
+  stands on `palette.frame` (`pile`). As written it is clean and sound.
+- **`<road deck>`** has the same and everything else `<road>` has. `planks` is also the deck of a river's bridge. A `border`
+  is an edge on the deck, in slabs like the boards. Age is asked for: `worn` (0 to 1) takes a board or three away at one edge
+  every now and then (never in the middle or on both sides, so there is always a way past on the level), breaks off some piles
+  and leaves a length of railing (`rail`) standing here and there; `patch` is the one wood that a few boards in a row
+  have been replaced with, every 20 to 35 blocks.
 - Only water makes it a deck. On land the road is an ordinary one (`surface`...), and changes over at the shore. The road
   *between* two areas is always ground, so a deck ends at its area's edge. A river has its bridge, as ever.
 
-**What the engine does** (`<road_bed deck>`, `Reach::deck`, `shape::Decks`). A column of the road is a deck where water is
-meant to be under it (a marsh, a lake the road crosses, shallows) and the road is above that water; everything else is
-laid as ground, so nothing can go wrong where a height doesn't fit. The road wants to run **a block above the water**: its
-deck's blocks are the layer on top of the water's surface. Where it meets higher ground it climbs like any road, half a block at a time. Nothing holds the land
-under it or beside it dry or level; it only never stands higher than the water's surface there. A lake that a deck
-crosses has its water one below the road instead of two.
+**Half a block above the water.** The boards are bottom slabs resting on the water: their top is 1.5 above the bottom of the
+topmost block of water, 0.6 above its surface. That is as high as somebody can climb out unaided. In water a player can't jump;
+pushing against an edge with the jump key held throws them up (`LivingEntity.jumpOutOfFluid`) once there is no water 0.6 above
+their feet, and they rise to between 1.59 and 1.89 whatever the water's depth: onto a slab always, onto a full block (2) never. `terrain/tests/player.rs`
+(`out_of_water`) runs those rules tick by tick. So nobody falls in and has to look for a way back, and a missing board is no trap.
+
+The deck is **level throughout**: worn boards are missing ones, never lower or higher ones. Half a block up or down is climbed
+without a jump, but one sees and feels it; over a whole walk it is tiring.
+
+**What the engine does** (`<road_bed deck>`, `Reach::deck`, `profile::deck_levels`, `shape::Decks`). A column of the road is a deck where
+water is meant to be under it (a marsh, a lake the road crosses, shallows) and the road is above that water; everything else is
+laid as ground, so nothing can go wrong where a height doesn't fit. The profile is worked out as if the road ran a whole
+block above the water, like any road, and where that comes out it is lowered by half a block at the end. So land and deck
+differ by half a block where they meet, and a climb to higher ground is a road's, half a block at a time. The shore's
+few blocks at the deck's level are boards too. Nothing holds the land under it or beside it dry or level; it only
+never stands higher than the water's surface there. A lake that a deck crosses has its water one below the road instead of two.
 
 **What a design sees.** `c.deck` says that there is nothing under the column but what the build draws. Columns beside the paving have it too
-where the land is lower than the deck: three at least, whatever the bed. `box.at(c)` stands at the deck's
-level there, and `box.at(c).footing(0, -2, 0, pile)` is a post down to the bed, the one `box` function besides `set` and `clear`
-that a road's build has. What stands in water holds it (a post of fence, a stair), without being told.
+where the land is lower than the deck: three at least, whatever the bed. `box.at(c)` stands on the water's surface there:
+a deck's slab is `set(0, 0, 0, slab(planks))` (`c.half`), or a top slab at -1 on the few rows where it climbs. `c.water` says that a beam under it is in
+water (`set(0, -1, 0, ..., waterlogged: true)`). `box.at(c).footing(0, 0, 0, pile)` is a post down to the bed, the one `box` function besides `set` and `clear`
+that a road's build has. What stands in water holds it (a post of fence, a slab), without being told.
 `place(thing, at: spot)` beside a deck stands it at the deck's level on posts down to the bed (its own block, if that can carry it).
 
 **Side paths** of an area whose road is a deck are decks too, level with it (`Paving::deck`): a short
@@ -326,7 +339,9 @@ that a road's build has. What stands in water holds it (a post of fence, a stair
 **A road that isn't there.** A side path whose design draws nothing is a way without a path: the lamplighter's
 `wisps_way` is a `<road_bed>` whose build only places a light every few blocks. Layout still puts what's in the area along it.
 
-Tests: `terrain/tests/decks.rs` (walked on the blocks by `terrain/tests/player.rs`).
+Tests: `terrain/tests/decks.rs`, on the finished blocks (`terrain/tests/player.rs` is the player): no two neighbouring
+blocks of road are more than half a block apart from end to end, every board is at the one level, and one gets onto it from the
+water beside any of them.
 
 ### Landforms: skirts and access roads (terrain v7)
 

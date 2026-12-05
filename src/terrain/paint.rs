@@ -50,7 +50,6 @@ struct Blocks {
     reed: BlockId,
     fireflies: BlockId,
     /// Roots standing in water, and a dead trunk (upright, along x, along z).
-    roots: BlockId,
     dead: [BlockId; 3],
     seagrass: BlockId,
     flowers: Vec<BlockId>,
@@ -87,7 +86,6 @@ impl Blocks {
             lily: b("lily_pad")?,
             reed: b("sugar_cane")?,
             fireflies: b("firefly_bush")?,
-            roots: b("mangrove_roots[waterlogged=true]")?,
             dead: [
                 b("dark_oak_log[axis=y]")?,
                 b("dark_oak_log[axis=x]")?,
@@ -346,11 +344,8 @@ pub fn paint(
         let (surface, under) = if water != NO_WATER {
             let bed = match kind {
                 WaterKind::Marsh => {
-                    if patch > 0.0 {
-                        b.mud
-                    } else {
-                        b.clay
-                    }
+                    // (One dark bed: patches of two show through a block of water as a pattern.)
+                    if patch > -0.6 { b.mud } else { b.clay }
                 }
                 WaterKind::River => {
                     if patch > 0.2 {
@@ -388,6 +383,8 @@ pub fn paint(
                         b.stone
                     }
                 }
+                // A pool in a marsh.
+                _ if near_kind(s, x, z) == WaterKind::Marsh || biome == "swamp" => b.mud,
                 _ => {
                     if patch > 0.45 {
                         b.gravel
@@ -691,14 +688,14 @@ pub fn paint(
         // Reeds along a marsh's water, and here and there a bush with fireflies.
         if near_kind(s, x, z) == WaterKind::Marsh {
             let shore = g.neighbours(i).any(|j| s.water.v[j] == top);
-            let reeds = noise::fbm(k_plant ^ 7, x as f32, z as f32, 7.0, 2) > -0.05;
-            if shore && reeds && noise::unit(k_plant ^ 8, x, z) < 0.5 {
+            let reeds = noise::fbm(k_plant ^ 7, x as f32, z as f32, 9.0, 2) > 0.1;
+            if shore && reeds && noise::unit(k_plant ^ 8, x, z) < 0.7 {
                 for y in 1..=1 + (noise::hash(k_plant ^ 9, x, z) % 5 / 2) as i32 {
                     world.set_block(BlockPos::new(x, top + y, z), b.reed)?;
                 }
                 continue;
             }
-            if noise::unit(k_plant ^ 10, x, z) < 0.03 {
+            if noise::unit(k_plant ^ 10, x, z) < 0.012 {
                 world.set_block(above, b.fireflies)?;
                 continue;
             }
@@ -728,9 +725,9 @@ pub fn paint(
     Ok(())
 }
 
-/// What stands in a column of a marsh's water: rafts of lily pads, and dead wood sticking out where
-/// the water is a block deep: stumps, roots, fallen trunks, now and then a bare snag. None in the way of a
-/// deck, a path or what stands in the marsh.
+/// What stands in a column of a marsh's water: rafts of lily pads, and here and there what is left of a
+/// drowned grove where the water is a block deep: snags, stumps, a fallen trunk. Between them the water is
+/// open. None in the way of a deck, a path or what stands in the marsh.
 fn marsh_water(
     s: &Shaped,
     world: &mut World,
@@ -741,7 +738,7 @@ fn marsh_water(
     let (x, z) = s.surface.xz(i);
     let wy = s.water.v[i];
     let at = |dx: i32, y: i32, dz: i32| BlockPos::new(x + dx, y, z + dz);
-    let raft = noise::fbm(k ^ 11, x as f32, z as f32, 6.0, 2) > 0.22;
+    let raft = noise::fbm(k ^ 11, x as f32, z as f32, 9.0, 2) > 0.36;
     let u = noise::unit(k, x, z);
     let kept = |dx: i32, dz: i32, room: i32| {
         (-room..=room).any(|ez| {
@@ -758,23 +755,16 @@ fn marsh_water(
             && world.get_block(at(dx, wy, dz)) == b.water
     };
     let wood = noise::unit(k ^ 12, x, z);
-    // More of it in some corners of the marsh than in others.
-    let drift = 0.3 + 1.6 * smoothstep(-0.3, 0.4, noise::fbm(k ^ 13, x as f32, z as f32, 30.0, 2));
+    let drift = smoothstep(0.2, 0.45, noise::fbm(k ^ 13, x as f32, z as f32, 22.0, 2));
     let h = noise::hash(k ^ 14, x, z);
-    if wood < 0.022 * drift && s.strip.v[i] <= 0.0 && shallow(world, 0, 0) && !kept(0, 0, 2) {
-        let kind = wood / (0.022 * drift);
-        if kind < 0.35 {
+    if wood < DEAD_WOOD * drift && s.strip.v[i] <= 0.0 && shallow(world, 0, 0) && !kept(0, 0, 2) {
+        let kind = wood / (DEAD_WOOD * drift);
+        if kind < 0.45 {
             // A stump.
             for y in 0..=(h % 2) as i32 {
                 world.set_block(at(0, wy + y, 0), b.dead[0])?;
             }
-        } else if kind < 0.6 {
-            world.set_block(at(0, wy, 0), b.roots)?;
-            let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(h >> 4) as usize % 4];
-            if shallow(world, dx, dz) && !kept(dx, dz, 1) {
-                world.set_block(at(dx, wy, dz), b.roots)?;
-            }
-        } else if kind < 0.9 {
+        } else if kind < 0.65 {
             // A fallen trunk, lying on the bed.
             let (dx, dz, axis) = if h & 4 == 0 { (1, 0, 1) } else { (0, 1, 2) };
             let len = 3 + (h >> 6) as i32 % 3;
@@ -793,7 +783,8 @@ fn marsh_water(
                 [(1, 0, 1), (0, 1, 2), (-1, 0, 1), (0, -1, 2)][(h >> 12) as usize % 4];
             world.set_block(at(dx, wy + top - 2, dz), b.dead[axis])?;
         }
-    } else if u < (if raft { 0.3 } else { 0.015 })
+    } else if raft
+        && u < 0.4
         && world.get_block(at(0, wy + 1, 0)) == BlockId::AIR
         && world.get_block(at(0, wy, 0)) == b.water
         // (A side path's deck and its steps are drawn later.)
@@ -803,6 +794,9 @@ fn marsh_water(
     }
     Ok(())
 }
+
+/// How much of a drowned grove's water has wood in it.
+const DEAD_WOOD: f32 = 0.05;
 
 /// Whether a column is at a side path's deck.
 fn near_path_deck(s: &Shaped, x: i32, z: i32) -> bool {

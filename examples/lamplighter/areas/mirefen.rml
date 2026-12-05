@@ -80,10 +80,9 @@ component mirefen() {
     }
 }
 
-// Planks on spruce piles, patched with whatever there was, long past its best.
+// Spruce on spruce piles, mended in oak while there was still somebody to do it, and long past its best.
 component rotten_boardwalk() {
-    <boardwalk planks="spruce_planks" pile="spruce_log" worn={0.8}
-               patches={["dark_oak_planks", "oak_planks", "mangrove_planks"]} patch_share={0.3}/>
+    <boardwalk planks="spruce_planks" pile="spruce_log" rail="spruce_fence" patch="oak_planks" worn={0.8}/>
 }
 
 component sunken_cache() {

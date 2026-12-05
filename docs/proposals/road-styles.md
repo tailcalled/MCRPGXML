@@ -111,7 +111,7 @@ junction, and drawing the junction itself, need to see all of it.
 
 ## Decks and the Mirefen
 
-- A road whose bed is a deck runs at one block above the water; where it meets ground there is a short ramp. The
+- A road whose bed is a deck runs at one block above the water (half a block since: see the end); where it meets ground there is a short ramp. The
   connecting roads between areas are always ground. The core road draws the deck and its posts.
 - **The Mirefen** (design: Claude): shallow water, one block deep, nearly everywhere, with grassy hummocks standing
   out. The boardwalk is the dry way through; stepping off it isn't deadly, but wading is slow and the Murk is
@@ -237,9 +237,8 @@ for decks. But a road that crosses a lake is one road, on land and on water, wit
 **Water decides, column by column**, not the author and not whole stretches. So the same design works in a marsh, over
 a lake and on dry land, and a level that doesn't work out leaves ground there, never a gap.
 
-**A block above the water**, the deck's blocks resting on its surface: who steps off has two blocks to climb. That is
-what the stairs are for (`steps`); the shore and hummocks at the edge are ways up besides. Level with the water would
-need none, but would look like a raft and take the danger out of leaving it.
+**A block above the water**, the deck's blocks resting on its surface, with stairs out of it every few blocks; sunk and
+broken boards; every board its own draw between four woods. The user walked it: stripey, clunky underfoot, too few posts. See below.
 
 **One thing more than planned:** side paths are decks too. The hut on stilts needed a way to its ladder that isn't wading,
 and a plank walk of its own is what one would build.
@@ -249,3 +248,25 @@ trees. Hesper's hut stands a plank walk away. The first wisp hangs a few blocks 
 the next, and the way goes between hummocks and past shades to the islet's chest. The glowcaps grow on mossy ground beside the boards. The chapel, with its shades,
 stands on its own bit of land next to the boardwalk. The shrine is the last thing before the mountain, and lighting it clears the shades and drowned out of the water.
 Nothing in it is a new mechanic: wading is slow in the game itself, and shades and drowned only live off the boards.
+
+## The boardwalk again (2026-12-04, after the user's walk)
+
+**Flat, in half-slabs, half a block above the water.** That is the highest one can climb out of water unaided (docs/LAYOUT.md, "Decks"), so the stairs
+(`steps`) are gone. Level with the surface would do too,
+but looks like a raft.
+
+**Age is what is missing, not what is uneven.** The sunk boards (`worn`) are gone. Now `worn` takes boards away at one edge, breaks piles and leaves
+bits of railing, some blocks apart.
+
+**One wood.** `patches` and `patch_share` drew a wood for every row: stripes. `patch` is one wood, for three to five rows together.
+Planks can't be turned in Minecraft (their grain always runs east to west), so boards across the walk show in what is
+done to them: whole rows are replaced, and missing ones are missing from an edge inwards.
+
+**Held up:** piles in pairs about every 4 blocks, on the same rhythm as the lamps, half a block above the boards, and a beam under each edge.
+
+**Rot is the Mirefen's choice**, not the default: `<boardwalk/>` doesn't read `wear` any more.
+
+**Left out:** moss and hanging roots. A carpet of moss floats half a block above a slab, roots under the boards are under water, and vines
+on the piles would spread while people play.
+
+**The wisps** are flames without a lantern: particles at a marker, and an invisible `light` block. Nothing new in the language.
