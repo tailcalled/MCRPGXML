@@ -25,8 +25,8 @@ component emberwick() {
         // its top. The road keeps to the land beside it (only a landform the road crosses sets
         // its height); an access road climbs the hill's slope from the road to the village gate.
         // <village> is a standard component around <area layout="cluster">: it packs its children
-        // around the first one (the square), biggest first, and along a street from there to the gate,
-        // turns buildings to face it, and leads a lane to every door. The street has the area's kerb and
+        // around the first one (the square), biggest first, turns buildings to face it, leads a lane to
+        // every door and a short street from the square to the gate. The street has the area's kerb and
         // the map's lamps.
         <hill rise={8}>
         <village walls="palisade" style={lived_in}>

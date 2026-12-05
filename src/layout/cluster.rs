@@ -1,17 +1,20 @@
 //! The `cluster` layout (`<area layout="cluster">`, the standard `<village>`): its first child
-//! (the square) in the middle, a street from it out of the village's front (towards the road it
-//! sits beside, once its parent turns it), the others packed round the square and along the
-//! street, and lanes from every door to them.
+//! (the square) in the middle, the others gathered round it, a short street from it out of the
+//! village's front (towards the road it sits beside, once its parent turns it), and lanes from every
+//! door.
 //!
 //! **The street comes first**: it sets out from the middle of the square's front, bends a little and
-//! runs straight on to the front. Its whole bed (paving, border, room for what stands along it) is
-//! taken from then on. Then the buildings, biggest first: every free place whose door would be near
-//! the square or the street, facing it, is scored by how far its door is from them, how long its lane
-//! would be, and seeded jitter; the best one that a lane reaches gets the building **and its lane**, so
-//! nothing placed later can stand in its way. A lane runs from the door to the square, the street or
-//! another lane, whichever is cheapest (fewer turns, not along walls or beside another street), so the
-//! ways through a village grow as a tree. Its bed is taken too. Then the small things, wherever there is
-//! room ([`GAP`], [`SMALL_GAP`]).
+//! runs straight on to the front; the outline cuts it where the village ends, so it runs only from the
+//! gate to the square. Its whole bed (paving, border, room for what stands along it) is taken from then
+//! on. Lanes wider than a path also get ways straight out of the square's other sides, as the houses
+//! leave no room for them between each other. Then the buildings, biggest first: every free place is
+//! scored by how near its door would be to the square (as the crow flies, not along a street), how long
+//! its lane would be, and seeded jitter; the best one that a lane reaches gets the building **and its
+//! lane**, so nothing placed later can stand in its way. A lane runs from the door to the square, the
+//! street or another lane, whichever is cheapest (fewer turns, not along walls or beside another
+//! street), so the ways through a village grow as a tree. Its bed is taken too. The ways out of the
+//! square are cut back to the last lane that joins them. Then the small things, wherever there is room
+//! ([`GAP`], [`SMALL_GAP`]).
 //!
 //! The village's outline is everything grown by a margin that wavers; the street leaves it at the
 //! entrance, where `at="road_entry"`/`"road_exit"` things (a gate) stand, and an enclosure
@@ -67,8 +70,8 @@ const IN_BED: u32 = 30;
 /// What a block along a street or lane adds to joining it there (the way on to the square).
 const ALONG: u32 = 2;
 
-/// A street longer than this is a long way.
-const LONG: i32 = 26;
+/// How much a block to the side of the square counts against one towards or away from the gate ([`Plot::near`]).
+const ACROSS: f64 = 1.5;
 
 /// The way round, and the index of the opposite one 2 on.
 const STEPS: [Cell; 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
@@ -78,8 +81,12 @@ struct Plot {
     side: i32,
     /// Footprints, the square's too.
     things: Vec<bool>,
-    /// The square (or what stands in its place), if a lane may end at it.
+    /// The square, if a lane may end at it.
     square: Vec<bool>,
+    /// The first child (the square, or what stands in its place): what the others gather round.
+    middle: Option<(i32, i32, i32, i32)>,
+    /// Round the square, where a lane can end at it.
+    rim: Vec<bool>,
     /// The beds of the street and the lanes, paving included.
     bed: Vec<bool>,
     /// On a bed: how far from the square that is, along the street and the lanes.
@@ -101,6 +108,8 @@ impl Plot {
             side,
             things: vec![false; n],
             square: vec![false; n],
+            middle: None,
+            rim: vec![false; n],
             bed: vec![false; n],
             way: vec![i32::MAX; n],
             net: vec![FAR; n],
@@ -218,20 +227,22 @@ impl Plot {
         (n > 0).then_some(street)
     }
 
-    /// How good a place in front of a door every cell is: its distance from the square or the nearest
-    /// street or lane, and how far down that it is; in thirds of a block.
+    /// How good a place in front of a door every cell is: its distance from the square (or what stands in
+    /// its place), as the crow flies, in thirds of a block. Not from the street: a village gathers round
+    /// its square, it doesn't line the way in. A block across counts as [`ACROSS`] blocks: the road a village
+    /// stands beside has only so much length, so it gathers a little deeper than wide.
     fn near(&self) -> Vec<i32> {
-        let down = |way: i32| {
-            // (Two blocks down the street count as one across, but a long way counts in full: rather a lane
-            // with houses along it than all of them in two rows.)
-            3 * (way / 2 + (way - LONG).max(0))
+        let n = (self.side * self.side) as usize;
+        let Some((x, z, w, d)) = self.middle else {
+            return vec![i32::MAX / 4; n];
         };
-        let from = (0..self.things.len()).map(|i| match (self.things[i], self.way[i]) {
-            (true, _) if self.square[i] => 0,
-            (_, i32::MAX) => i32::MAX / 4,
-            (_, way) => down(way),
-        });
-        chamfer_from(self.side, from.collect())
+        let out = |v: i32, lo: i32, n: i32| f64::from((lo - v).max(v - (lo + n - 1)).max(0));
+        (0..n as i32)
+            .map(|i| {
+                let (dx, dz) = (out(i % self.side, x, w) * ACROSS, out(i / self.side, z, d));
+                (3.0 * (dx * dx + dz * dz).sqrt()).round() as i32
+            })
+            .collect()
     }
 
     /// The cheapest ways from the network to every cell a lane's middle can go, by the direction it
@@ -448,18 +459,19 @@ pub(super) fn cluster<'t>(
     let mut kids: Vec<Kid<'t>> = Vec::new();
     let mut rest = rest.into_iter();
 
-    // The square, behind the middle (the street takes some room), and the street out of its front.
-    let mut front = (side / 2, side * 3 / 5);
+    // The square in the middle, and the street out of its front.
+    let mut front = (side / 2, side / 2);
     let middle = rest.next().map(|sq| {
         let t = m.facing(&sq, Turn::NONE);
         let sq = sq.turned(t);
         let (w, d) = (sq.size.w, sq.size.d);
-        (sq, (side / 2 - w / 2, side * 3 / 5 - d / 2, w, d))
+        (sq, (side / 2 - w / 2, side / 2 - d / 2, w, d))
     });
     let mut lines: Vec<Street> = Vec::new();
     let mut middle_door = None;
     if let Some((sq, (x, z, w, d))) = middle {
         plot.mark((x, z, w, d));
+        plot.middle = Some((x, z, w, d));
         front = (x + w / 2, z - 1);
         let k = Kid {
             dx: x,
@@ -510,6 +522,40 @@ pub(super) fn cluster<'t>(
             lines.extend(plot.lay(&cells, door.cells.len(), lane_w));
         }
     }
+    // Lanes wider than a path don't fit between houses as they gather (a block or two apart): lanes
+    // straight out of the square's other sides keep ways from it to those behind the first ones round it.
+    // What no lane joins is taken back once the buildings stand.
+    let mut spokes = Vec::new();
+    if let Some(k) = kids
+        .first()
+        .filter(|k| lane_w.bed > 0 && !has_shell(&k.item))
+    {
+        let mut r = rng.fork("spokes");
+        let (x, z, w, d) = (k.dx, k.dz, k.item.size.w, k.item.size.d);
+        for dir in [0, 1, 2] {
+            let (sx, sz) = STEPS[dir];
+            let n = if sx != 0 { d } else { w };
+            let off = n / 2 + r.range_i32(-(n / 6), n / 6);
+            let start = match dir {
+                0 => (x + w, z + off),
+                1 => (x + off, z + d),
+                _ => (x - 1, z + off),
+            };
+            let points: Vec<Cell> = (0..est)
+                .map(|t| (start.0 + sx * t, start.1 + sz * t))
+                .take_while(|&c| plot.holds(c))
+                .collect();
+            let spoke = Street {
+                kind: RoadKind::Lane,
+                width: vec![lane_w; points.len()],
+                points,
+                at_door: 0,
+            };
+            plot.take(&spoke, |k| k as i32 + 1);
+            spokes.push(lines.len());
+            lines.push(spoke);
+        }
+    }
 
     // The others: buildings first, biggest first (source order among equals), then the rest.
     let mut others: Vec<(usize, Item<'t>)> = rest.enumerate().collect();
@@ -517,6 +563,9 @@ pub(super) fn cluster<'t>(
     let mut misfits = 0;
     for (_, item) in others {
         let building = has_shell(&item);
+        if !building && !spokes.is_empty() {
+            trim(&mut plot, &mut lines, &std::mem::take(&mut spokes));
+        }
         let mut r = rng.fork_path(item.path.segments());
         // Uneven gaps: some neighbours close, some with a yard between.
         let gap = if building {
@@ -531,10 +580,10 @@ pub(super) fn cluster<'t>(
             SMALL_GAP
         };
         plot.update();
-        // Rather deep than wide: the road a village stands beside has only so much length.
+        // Not too wide, whatever the jitter: the road a village stands beside has only so much length.
         let rows = || kids.iter().flat_map(|k| [k.dz, k.dz + k.item.size.d]);
         let deep = rows().max().unwrap_or(0) - rows().min().unwrap_or(0);
-        let wide = (est * 2 / 3).max(deep * 3 / 10);
+        let wide = (est * 3 / 4).max(deep * 3 / 10);
         let lanes = building.then(|| plot.lanes(lane_w));
         let places = places(m, &plot, &item, gap, (front.0, wide), &mut r);
         // Its door, whichever way it is turned.
@@ -593,6 +642,8 @@ pub(super) fn cluster<'t>(
         });
         lines.extend(plot.lay(&cells, at_door, lane_w));
     }
+    trim(&mut plot, &mut lines, &spokes);
+    lines.retain(|l| !l.points.is_empty());
     if misfits > 0 {
         m.diags.push(
             Diagnostic::error(
@@ -686,6 +737,46 @@ pub(super) fn cluster<'t>(
     item
 }
 
+/// Cuts the `spokes` (indices into `lines`) back to where the last lane joins them, and gives back the room
+/// they leave.
+fn trim(plot: &mut Plot, lines: &mut [Street], spokes: &[usize]) {
+    for &s in spokes {
+        let used = lines
+            .iter()
+            .enumerate()
+            .filter(|(j, l)| *j != 0 && !spokes.contains(j) && !l.points.is_empty())
+            .filter_map(|(_, l)| {
+                let q = l.points[0];
+                let sp = &lines[s];
+                (0..sp.points.len()).rev().find(|&k| {
+                    let p = sp.points[k];
+                    (p.0 - q.0).abs().max((p.1 - q.1).abs()) <= sp.width[k].bed + 1
+                })
+            })
+            .max();
+        let keep = used.map_or(0, |k| k + 1);
+        let tail = Street {
+            points: lines[s].points.split_off(keep),
+            width: lines[s].width.split_off(keep),
+            ..lines[s].clone()
+        };
+        let kept: std::collections::BTreeSet<Cell> = lines
+            .iter()
+            .flat_map(|l| bed_cells(plot.side, l))
+            .map(|b| b.0)
+            .collect();
+        for (c, _, _) in bed_cells(plot.side, &tail) {
+            let i = plot.at(c);
+            if !kept.contains(&c) && plot.bed[i] {
+                plot.bed[i] = false;
+                plot.way[i] = i32::MAX;
+                plot.net[i] = if plot.rim[i] { 0 } else { FAR };
+            }
+        }
+    }
+    plot.update();
+}
+
 /// The way to the village's front (an index into [`STEPS`]).
 const AHEAD: usize = 3;
 
@@ -724,6 +815,7 @@ fn rim(plot: &mut Plot, (x, z, w, d): (i32, i32, i32, i32), off: i32) {
         if plot.holds(c) {
             let i = plot.at(c);
             plot.net[i] = 0;
+            plot.rim[i] = true;
         }
     }
     for zz in z..z + d {
@@ -755,8 +847,8 @@ fn high_street((x0, z0): Cell, run: i32, bend: f64) -> Vec<Cell> {
     out
 }
 
-/// Every free place for `item`, the best first: where its front is nearest the square or the street,
-/// give or take, and not further than `wide` to either side of the `middle`.
+/// Every free place for `item`, the best first: where its front is nearest the square, give or take, and not
+/// further than `wide` to either side of the `middle`.
 fn places(
     m: &Measurer<'_>,
     plot: &Plot,
@@ -862,7 +954,7 @@ impl Hull {
         let sectors: Vec<i64> = (0..8)
             .map(|_| i64::from(3 * MARGIN + 1) + i64::from(fr.range_i32(0, 9)))
             .collect();
-        let (cx2, cz2) = (side, side * 6 / 5);
+        let (cx2, cz2) = (side, side);
         let dist = chamfer(side, &occupied);
         let margin = |x: i32, z: i32| {
             use crate::structure::{ANGLE_UNIT, pseudo_angle};

@@ -406,8 +406,8 @@ fn every_kind_of_road_is_drawn_with_things_along_it() {
                         c.kind,
                         c.at
                     );
-                    // (The house fills up the half step right before its door.)
-                    if c.half && !(c.kind == RoadKind::Lane && on == "bricks") {
+                    // (The house fills up the half step right before its door, or its steps stand there.)
+                    if c.half && !(c.kind == RoadKind::Lane && (on == "bricks" || steps)) {
                         assert!(on.ends_with("slab"), "{c:?}: {on}");
                     }
                     *paving.entry(c.kind.name()).or_default() += 1;

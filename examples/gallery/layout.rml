@@ -364,7 +364,7 @@ component high_street() {
 
 component back_lanes() {
     <exhibit title="Streets and lanes" file="layout.rml" palette.path="dirt_path"
-             shows="Fifteen houses don't fit along one street, so lanes lead to houses behind. They are three wide (road.lanes), with mossy edges and lanterns."
+             shows="Fifteen houses gather round the square, so lanes lead out of it to the houses behind the first ones. They are three wide (road.lanes), with mossy edges and lanterns."
              todo="Find the house furthest from the gate. Every door has a way to it.">
         <hill rise={5} side="right">
             <village walls="palisade" road.lanes={3}
