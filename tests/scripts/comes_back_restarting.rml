@@ -1,0 +1,13 @@
+// A `restarting` function that comes back to itself through a `when`: the running call stops there and the new one runs in its place; the `when` block nobody waits for goes on.
+// run: 0 server go
+// ticks: 0
+// expect: t=52279
+// todo: `restarting` does nothing for a function that never waits
+component comes_back_restarting() {
+    <record/>
+    pub state t: int = 0;
+    pub state hits: int = 0;
+    pub restarting fn f(k: int) { t = t * 10 + k; hits += 1; t = t * 10 + k; }
+    when hits == 1 { f(2); t = t * 10 + 7; }
+    pub fn go() { f(5); t = t * 10 + 9; }
+}

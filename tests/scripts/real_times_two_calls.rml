@@ -1,0 +1,17 @@
+// The results of two calls multiplied, divided and subtracted: each result is its own.
+// run: 0 server go
+// ticks: 0
+// expect: product=600 quotient=150 difference=100
+// todo: `real * real` and `real / real` use one call's result score for both
+component real_times_two_calls() {
+    <record/>
+    pub state product: real = 0.0;
+    pub state quotient: real = 0.0;
+    pub state difference: real = 0.0;
+    pub fn half(x: real) -> real { return x * 0.5; }
+    pub fn go() {
+        product = half(6.0) * half(4.0);
+        quotient = half(6.0) / half(4.0);
+        difference = half(6.0) - half(4.0);
+    }
+}

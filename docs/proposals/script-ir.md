@@ -78,7 +78,21 @@ Size of the string habit: ~614 places append a command string, ~84 spell `execut
 
 ### 1.2 What is wrong, bluntly
 
-**Likely miscompiles still in master** (found by reading; write the test first):
+**Likely miscompiles still in master** (found by reading; write the test first).
+**All eight are real and have a test** (2026-12-04): 1, 2, 3, 5 and 6 in `tests/scripts/`, 4, 7, 8 and 6 with an inventory in
+`src/script/net/by_hand.rs`. The net found seven more, also in `tests/scripts/`:
+
+- 9. **A stored `a && b` with a false `a`** (`false_and_anything`): `execute store success score t if a if b` stores nothing when `a` fails; the temporary
+  keeps what it held before, which then is the result. The old simulator stored 0.
+- 10. **A waiting `when` that holds from the start** (`when_true_on_load`): the load function runs the checks before it makes the frames' objectives, so the
+  call is never resumed, and an `exclusive` block is busy for ever.
+- 11. **`3~3`** is 0 (`range_of_one_number`): `random value 3..3` is an error in the game.
+- 12. **Arguments** are computed in the order of the params, not as written (`named_arguments`).
+- 13. **Several `when`s on one state** are checked in the order of their names, `when-2` before `when` (`watchers_in_source_order`).
+- 14. **A real divided by more than 214 748.36** is wrong (`real_divided_by_a_large_number`): `100 * remainder` overflows; docs/EXPANSION.md left the
+  two `×10` steps for later.
+- 15. **`real / int` with an int beyond 21 474 836** (`real_and_a_large_int`): the evaluator widens the int first (and that wraps); the compiled code
+  divides by the int as it is, and gets something else again.
 
 1. **`real * real` and `real / real` with two calls.** `half(a) * half(b)` computes `half(b)²`. The fix in `3f0a72b` covered comparisons, arguments and text, not `ir.rs:742-745` and `:770-773`, which use a call's result score directly.
 2. **Text with a state followed by a call that changes it**: `"{n} {bump()}"` shows the new `n`. `text.rs:402-407` copies calls but not state reads; arguments copy both (`ir.rs:686-691`).
@@ -314,6 +328,9 @@ All become "a small function without params returning a number", built by one he
 
 ### 6.2 Three judges, because the simulator alone isn't enough
 
+**Built** (2026-12-04): docs/SCRIPT.md, "The safety net". Different from the plan below: no comparison of old against new (the decisions
+rule it out), and one switch (`script::net::REWRITTEN`) that makes everything count which the current compiler can't pass.
+
 1. **The reference**: a small interpreter over the *syntax tree* (not the IR, so it can't share its mistakes), using the evaluator's own operators. Says what the source means. ~500 lines [inferred]; also the seed of `rmlc test`, which the language design already describes this way (docs/LANGUAGE.md, "Tests").
 2. **The simulator**: what we believe the commands do.
 3. **The real server**: what they do. It calibrates the simulator.
@@ -346,6 +363,10 @@ Hard caps: 12 statements, depth 3, loops of at most 5 turns, 200 ticks, 20,000 c
 **(c) Shrinking.** On a failure, make every one-step-smaller program (drop a statement, replace an `if` by a branch, an expression by a part or a constant, a loop by one turn), put all of them into *one* map, compile once, keep the smallest that still fails, repeat at most 10 rounds. Only the shrunk program becomes a permanent test: an `.rml` file with its expected values in one folder, all run by one test. Random ones are never kept.
 
 ### 6.3 What `sim.rs` knowingly simplifies [read]
+
+**Done** (2026-12-04) for the first table: the command limit, places and dimensions, commands that fail with nobody to get them, functions without a
+`return`, the real tick function (before the scheduled ones, and before the clock). What the server run corrected besides is in
+docs/research/minecraft-tech.md, section 29. "Features" below is as it was.
 
 **Matters for judging compiled code:**
 

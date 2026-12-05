@@ -1,0 +1,19 @@
+// A stored `a && b` is false when `a` is, whatever the variable it is computed in held before.
+// run: 0 server go
+// ticks: 0
+// expect: x=0 y=0 z=1
+// todo: `execute store success ... if a if b` stores nothing when `a` fails, and the old value stays
+component false_and_anything() {
+    <record/>
+    pub state a: bool = false;
+    pub state b: bool = true;
+    pub state x: bool = true;
+    pub state y: bool = true;
+    pub state z: bool = false;
+    pub fn go() {
+        let n = (if b { 5 } else { 6 }) + (if a { 7 } else { 8 }) * (if b { 9 } else { 1 });
+        x = a && b;
+        y = a && b && (n > 0 || b);
+        z = !(a && b) && b;
+    }
+}

@@ -1,0 +1,27 @@
+// A question in a function that the locking one waits for, with options for some only: each player
+// sees the options whose `if` holds, and the answer gets a spoken line.
+// run: 0 alex talk
+// run: 3 bo talk
+// run: 4 bo answer Pay
+// run: 6 bo answer Leave
+// ticks: 10
+// expect: t=3
+// says: alex: Choose:
+// says: alex:   [Leave]
+// says: bo: Choose:
+// says: bo:   [Leave]
+// says: alex: bo: Leave
+// says: bo: bo: Leave
+// says: bo: asked
+// says: alex: talked
+// todo: the current compiler shows a question to one player only
+component question_in_a_helper() {
+    <record/>
+    pub state t: int = 0;
+    pub state rich: bool = false;
+    pub concurrent fn ask() {
+        choose { "Pay" if rich => t = 1, "Leave" => t = 3, }
+        player?.tell("asked");
+    }
+    pub exclusive fn talk() { ask(); player?.tell("talked"); }
+}

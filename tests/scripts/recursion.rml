@@ -1,0 +1,23 @@
+// A function that calls itself: every call has its own params and locals.
+// run: 0 server go
+// ticks: 0
+// expect: f=120 t=321123
+// todo: a recursive call of a function that never waits is left out
+component recursion() {
+    <record/>
+    pub state f: int = 0;
+    pub state t: int = 0;
+    pub concurrent fn fact(n: int) -> int {
+        if n < 2 { return 1; }
+        let less = fact(n - 1);
+        return less * n;
+    }
+    pub concurrent fn down(n: int) {
+        if n == 0 { return; }
+        let mine = n;
+        t = t * 10 + mine;
+        down(n - 1);
+        t = t * 10 + mine;
+    }
+    pub fn go() { f = fact(5); down(3); }
+}

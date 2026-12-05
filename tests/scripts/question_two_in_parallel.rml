@@ -1,0 +1,47 @@
+// Two questions open in one call, in two branches of a `parallel`: both are shown again, and each
+// branch's `player` is who answered it; the function around them keeps its own.
+// run: 0 alex talk
+// run: 2 bo talk
+// run: 3 bo answer Down
+// run: 5 alex answer Left
+// ticks: 10
+// expect: a=1 b=2 w=1
+// says: alex: Choose:
+// says: alex:   [Left]
+// says: alex:   [Right]
+// says: alex: Choose:
+// says: alex:   [Up]
+// says: alex:   [Down]
+// says: bo: Choose:
+// says: bo:   [Left]
+// says: bo:   [Right]
+// says: bo: Choose:
+// says: bo:   [Up]
+// says: bo:   [Down]
+// says: alex: bo: Down
+// says: bo: bo: Down
+// says: bo: up or down
+// says: alex: alex: Left
+// says: bo: alex: Left
+// says: alex: left or right
+// says: alex: both
+// todo: the current compiler shows a question to one player only, and a second one takes the first one's place
+component question_two_in_parallel() {
+    <record/>
+    pub state a: int = 0;
+    pub state b: int = 0;
+    pub state w: int = 0;
+    pub concurrent fn across() {
+        choose { "Left" => a = 1, "Right" => a = 2, }
+        player?.tell("left or right");
+    }
+    pub concurrent fn along() {
+        choose { "Up" => b = 1, "Down" => b = 2, }
+        player?.tell("up or down");
+    }
+    pub exclusive fn talk() {
+        parallel { across(); along(); }
+        w += 1;
+        player?.tell("both");
+    }
+}

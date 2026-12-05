@@ -1,0 +1,18 @@
+// An int next to a real is widened to hundredths first, as the evaluator does, also when that wraps (beyond 21 474 836).
+// run: 0 server go
+// ticks: 0
+// expect: a=-647483648 b=-647483648 r=-1
+// todo: `real / int` divides by the int as it is (1.0 / n is -1.00 here instead of -0.01)
+component real_and_a_large_int() {
+    <record/>
+    pub state n: int = 30000000;
+    pub state x: real = 0.5;
+    pub state a: real = 0.0;
+    pub state b: real = 0.0;
+    pub state r: real = 0.0;
+    pub fn go() {
+        a = n * x;
+        b = x * n;
+        r = 1.0 / n;
+    }
+}

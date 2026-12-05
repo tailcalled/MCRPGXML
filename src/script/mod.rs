@@ -55,6 +55,8 @@ pub mod moving;
 #[cfg(test)]
 mod moving_tests;
 pub mod names;
+#[cfg(test)]
+mod net;
 mod particles;
 mod pickup;
 mod poll;

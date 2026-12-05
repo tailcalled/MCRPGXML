@@ -1,0 +1,13 @@
+// A text shows each value as it is when it is reached: a call later in it changes nothing before it.
+// run: 0 alex go
+// ticks: 0
+// expect: n=2
+// says: alex: 1 2 2
+// says: bo: 1 2 2
+// todo: a state in a text is read when the line is sent, after the calls in it
+component text_state_then_call() {
+    <record/>
+    pub state n: int = 1;
+    pub fn bump() -> int { n += 1; return n; }
+    pub fn go() { party.say("{n} {bump()} {n}"); }
+}

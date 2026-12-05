@@ -37,10 +37,15 @@
 #       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
 #       --expect 'if score #tiny_hollow/map/first_light/parts/lamp.completed tiny_hollow.state matches 1'
 #
+# With --world DIR the map is one somebody else made (scripts/net-server.sh): DIR/world, with its
+# build report in DIR/layout.env. After the checks it types the lines of DIR/console.txt into the
+# server's console (a line `WAIT text` waits until the server has said `text`) and leaves the
+# server's output in DIR/server.log.
+#
 # The server runs in a scratch directory (a copy of nothing from the repo except the generated
 # world); `server/` only provides server.jar, eula.txt and the bundler's library cache.
 #
-# Usage: scripts/smoke-test.sh [--map FILE [--debug] [--steps] [--use] [--call ID | --run CMD]... [--expect COND]...]
+# Usage: scripts/smoke-test.sh [--world DIR | --map FILE [--debug] [--steps] [--use] [--call ID | --run CMD]... [--expect COND]...]
 # Env:   SEED (default 42)
 #        CHOICES    passed to `rmlc build --choices` (`chat`, the default, or `dialog`)
 #        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
@@ -60,6 +65,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAP=
+MADE=
 DEBUG=
 USE=
 STEPS=
@@ -68,13 +74,14 @@ EXPECTS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --map) MAP="$(realpath "$2")"; shift 2 ;;
+        --world) MADE="$(realpath "$2")"; MAP="$MADE/world"; shift 2 ;;
         --use) USE=1; shift ;;
         --debug) DEBUG=--debug; shift ;;
         --steps) STEPS=1; shift ;;
         --call) CALLS+=("function $2"); shift 2 ;;
         --run) CALLS+=("$2"); shift 2 ;;
         --expect) EXPECTS+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--map FILE [--debug] [--steps] [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--world DIR | --map FILE [--debug] [--steps] [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
     esac
 done
 if [[ -z "$MAP" && ( -n "$USE" || -n "$DEBUG" || -n "$STEPS" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
@@ -193,6 +200,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [[ -n "$MADE" ]]; then
+    cp -r "$MADE/world" "$WORK/world"
+    cp "$MADE/layout.env" "$WORK/layout.env"
+else
 echo "== build and generate (seed $SEED)"
 (cd "$ROOT" && cargo build --offline -q)
 RMLC="$ROOT/target/debug/rmlc"
@@ -206,6 +217,7 @@ generate "$WORK/world" >"$WORK/layout.env"
 generate "$WORK/again/world" >/dev/null 2>&1
 diff -r "$WORK/world" "$WORK/again/world" >/dev/null || fail "two runs with seed $SEED wrote different worlds"
 rm -rf "$WORK/again"
+fi
 # Positions come from the generator, never hardcoded (KEY="x y z" / KEY='text' lines).
 # shellcheck disable=SC1091
 source "$WORK/layout.env"
@@ -405,6 +417,16 @@ else
     check void_ok "if loaded $OUTSIDE if biome $OUTSIDE minecraft:the_void if block $OUTSIDE minecraft:air"
 fi
 
+if [[ -n "$MADE" ]]; then
+    echo "== type $MADE/console.txt"
+    while IFS= read -r line; do
+        case "$line" in
+            "WAIT "*) wait_for "\\[Server\\] ${line#WAIT }\$"; echo "   ok  ${line#WAIT }" ;;
+            *) send "$line" ;;
+        esac
+    done <"$MADE/console.txt"
+fi
+
 send "say smoke:checks_done"
 wait_for 'smoke:checks_done'
 send "stop"
@@ -416,6 +438,7 @@ done
 kill -0 "$SERVER_PID" 2>/dev/null && fail "server did not stop within ${TIMEOUT}s"
 wait "$SERVER_PID" || fail "server exited with status $?"
 SERVER_PID=
+if [[ -n "$MADE" ]]; then cp "$OUT" "$MADE/server.log"; fi
 
 echo "== scan log"
 # Expected on a local offline test server; "Can't keep up" only reflects machine load.

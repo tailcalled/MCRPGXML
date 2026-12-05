@@ -1,0 +1,18 @@
+// A `restarting` function started over from a function it called: that one stops too, whoever called
+// the first goes on.
+// run: 0 server go
+// ticks: 0
+// expect: t=59 n=2
+// todo: `restarting` does nothing for a function that never waits, and the call is recursive
+component restarting_stops_what_it_waits_for() {
+    <record/>
+    pub state t: int = 0;
+    pub state n: int = 0;
+    pub restarting fn f() {
+        n += 1;
+        if n == 1 { t = t * 10 + g() + 4; }
+        t = t * 10 + 5;
+    }
+    pub concurrent fn g() -> int { f(); t = t * 10 + 6; return 1; }
+    pub fn go() { f(); t = t * 10 + 9; }
+}

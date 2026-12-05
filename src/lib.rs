@@ -7,6 +7,7 @@
 //! case of a reactive `{% if %}` placed, for the runtime), `build` (runs `fn build(box)`),
 //! `layout` (measure and place), `terrain` (the landscape under the layout), `realize`
 //! (blocks, entities, datapack);
+//! `reference` runs the scripts from the syntax tree (the judge of compiled code);
 //! `compile` runs the pipeline for `rmlc build`.
 //! Back end: `world` (chunks, region files, level.dat), `datapack` (functions, pack.mcmeta),
 //! with `nbt`, `compress`, `rng` and `version` underneath; `files` is the in-memory output tree
@@ -26,6 +27,7 @@ pub mod layout;
 pub mod nbt;
 pub mod reactive;
 pub mod realize;
+pub mod reference;
 pub mod render;
 pub mod rng;
 pub mod roads;

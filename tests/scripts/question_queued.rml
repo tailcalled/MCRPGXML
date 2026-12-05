@@ -1,0 +1,28 @@
+// In a `queued` function the second caller is shown the open question and still gets a turn.
+// run: 0 alex talk
+// run: 2 bo talk
+// run: 3 bo answer Yes
+// run: 5 bo answer No
+// ticks: 10
+// expect: t=12
+// says: alex: Choose:
+// says: alex:   [Yes]
+// says: alex:   [No]
+// says: bo: Choose:
+// says: bo:   [Yes]
+// says: bo:   [No]
+// says: alex: bo: Yes
+// says: bo: bo: Yes
+// says: bo: Choose:
+// says: bo:   [Yes]
+// says: bo:   [No]
+// says: alex: bo: No
+// says: bo: bo: No
+// todo: the current compiler shows a question to one player only
+component question_queued() {
+    <record/>
+    pub state t: int = 0;
+    pub queued fn talk() {
+        choose { "Yes" => t = t * 10 + 1, "No" => t = t * 10 + 2, }
+    }
+}

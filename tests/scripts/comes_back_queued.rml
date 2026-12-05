@@ -1,0 +1,13 @@
+// A `queued` function that comes back to itself through a `when`: the call inside runs when the running one has ended, before its caller goes on.
+// run: 0 server go
+// ticks: 0
+// expect: t=575229
+// todo: `queued` does nothing for a function that never waits
+component comes_back_queued() {
+    <record/>
+    pub state t: int = 0;
+    pub state hits: int = 0;
+    pub queued fn f(k: int) { t = t * 10 + k; hits += 1; t = t * 10 + k; }
+    when hits == 1 { f(2); t = t * 10 + 7; }
+    pub fn go() { f(5); t = t * 10 + 9; }
+}

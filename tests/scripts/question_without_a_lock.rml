@@ -1,0 +1,23 @@
+// `concurrent` and `restarting` don't lock: a second caller gets a question of their own, or takes the
+// open one's place.
+// run: 0 alex each
+// run: 1 bo each
+// run: 2 bo answer No
+// run: 3 alex answer Yes
+// run: 5 alex one
+// run: 6 bo one
+// run: 7 alex answer Yes
+// run: 8 bo answer No
+// ticks: 12
+// expect: t=212
+// todo: the answer isn't shown like a spoken line
+component question_without_a_lock() {
+    <record/>
+    pub state t: int = 0;
+    pub concurrent fn each() {
+        choose { "Yes" => t = t * 10 + 1, "No" => t = t * 10 + 2, }
+    }
+    pub restarting fn one() {
+        choose { "Yes" => t = t * 10 + 1, "No" => t = t * 10 + 2, }
+    }
+}
