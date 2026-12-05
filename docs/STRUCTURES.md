@@ -402,27 +402,32 @@ so whoever it holds stands behind it.
 ### `cluster`: villages (`layout/cluster.rs`)
 
 `<area layout="cluster">` (the standard `village`): the first child (the square) in the middle, everything
-else gathered round it, with one short **street** from the gate to the square and **lanes** from the doors.
+else gathered round it in rings, with one short **street** from the gate to the square and **lanes** from the doors.
 
 1. **The street** leaves the middle of the square's front, bends a few blocks aside (less with `road.winding`) and
    runs straight on to the front; the outline cuts it where the village ends, so it only runs from the gate to the
-   square (through the first houses round it). It comes before any building, and its **whole bed** is taken: the
-   paving, the border, and the room what stands along it needs. (If the first child is a building, the street goes
-   to its door.) Lanes wider than a path (`road.lanes` 3 or more) also get **ways out of the square's other three
-   sides**, straight, before any building: houses gather a block or two apart, too close for such a lane to pass
-   between them later. Once the buildings stand, each is cut back to the last lane that joins it, and one no lane
-   joins goes.
-2. **The buildings**, biggest first. A place is good if the door would be near the square (as the crow flies: not
+   square. It comes before any building, and its **whole bed** is taken: the paving, the border, and the room what
+   stands along it needs. (If the first child is a building, the street goes to its door.)
+2. **The rings.** A village with more houses than about twice what fit round the square grows in rings: the first
+   round the square's rim, each next one outside a ring lane. How far out the rings run is reckoned from the houses
+   (three quarters of them are no deeper than a ring) and how many fit round each ring (`ring_radii`); each wavers a
+   block or so in and out round the village. The rings and **ways out** (straight from the middle of the square's
+   other three sides; the street is the fourth) are only **guides**, not roads: a place within a lane's bed and
+   `CLEAR` of one costs 6 blocks (`OFF_GUIDE`), and a lane's step along one costs less than half of an ordinary step,
+   without the cost of its turns (`GUIDED`). So the lanes the houses bring with them follow the rings and the ways out
+   where houses stand, and there are no roads where none do. With lanes no wider than a path, the first ring's
+   houses may stand on the ways out (so they hug the square; paths to the outer rings pass between them or go by
+   the street); a wider lane needs its way out kept all along. Lanes wider than a path (`road.lanes` 3 or more) get
+   the ways out in a small village too: houses gather a block or two apart, too close for such a lane to pass
+   between them otherwise. The network stays a tree.
+3. **The buildings**, biggest first. A place is good if the door would be near the square (as the crow flies: not
    along the street, which would line houses up along it), if its lane would be short, and by seeded jitter (0 to 3
-   blocks), so it isn't a grid. A block to the side of the square counts as 1.5 (`ACROSS`): the road a village
-   stands beside has only so much length, so it gathers a little deeper than wide; past a width (3/8 of the side of
-   the square its things would fill, or 3/10 of how deep it is so far) each block aside costs 2 more, so a big village grows to the back
-   and front rather than along the road. A building faces the square. Every third house or so leaves room beside it for a
-   lane to the houses behind.
-3. **Each building's lane** is laid with it: from the door straight out, then the cheapest way to the square, the
+   blocks), so it isn't a grid; so the rings fill from the inside out. A building faces the square. Every third
+   house or so leaves room beside it for a lane to the houses behind.
+4. **Each building's lane** is laid with it: from the door straight out, then the cheapest way to the square, the
    street or another lane (turns cost, so does running beside a wall or along another street). Its bed is taken
    too. A place no lane reaches isn't taken, so every door has one, whatever comes later.
-4. **The small things** (props, animals, people) go wherever there is room near the middle.
+5. **The small things** (props, animals, people) go wherever there is room near the middle.
 
 What keeps how much distance: a block between any bed and what stands beside it (`CLEAR`; a building's footprint
 has an apron of a block or two round its walls besides), 2 or 3 between buildings, 1 round small things. The last
@@ -600,7 +605,7 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
   short of the ground (the building then usually stands on stilts).
 - `count` on a vanilla block in a room places one block.
 - The cluster has one square and one street, which ends at it; lanes branch but don't loop, and run along the
-  axes (only the street bends). There is one way in.
+  axes (only the street and the ring lanes bend). There is one way in.
 - Round a landform's or a village's plot nothing is known of the ground: a village on a steep slope is laid out like
   one on a plain.
 - Underground areas are laid on the surface (docs/TERRAIN.md), so the lamplighter's chambers,

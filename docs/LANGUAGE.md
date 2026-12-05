@@ -482,7 +482,7 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 | Layout | Places children... | Default for | Also allowed on |
 |---|---|---|---|
 | `route` | in order along a winding path, each `side="left\|right\|center\|across"` | `<map>`, `<area>` | `<group>` |
-| `cluster` | around the first child (the square), biggest first, with a short street from it to the gate and a lane to every door | | `<area>` (the standard `<village>` is one) |
+| `cluster` | around the first child (the square), biggest first, in rings when there are many, with a short street from it to the gate and a lane to every door | | `<area>` (the standard `<village>` is one) |
 | `building` | the building generator: its floors on top of each other (cellars below), stairs, wings, the shell | `<building>`, `<wing>` | |
 | `floor` | the floor's footprint divided into its rooms by `weight`, with inner walls and doors | `<floor>`, `<roof>` | |
 | `room` | at semantic spots: `at="wall\|corner\|center\|edge\|floor\|behind\|door"` | `<room>` | `<group>` (with `size`: a fixed space); a build whose markup is `<group layout="room">` (a paved place: a square, a plaza) |

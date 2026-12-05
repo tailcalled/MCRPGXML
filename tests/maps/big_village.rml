@@ -1,0 +1,26 @@
+// A big village on flat ground with room to spare: about thirty buildings of mixed sizes round one square, to
+// see the shape `layout="cluster"` gives when nothing squeezes it (docs/STRUCTURES.md, "`cluster`").
+// `rmlc render tests/maps/big_village.rml --out <dir>`.
+
+import "std/buildings.rml";
+import "std/places.rml";
+
+component big_village_map() {
+    <map title="Big village">
+        <area biome="plains">
+            <village walls="palisade" side="left">
+                <square size={17x15}><well at="center"/></square>
+                <tavern name="The Wide Wheel"/>
+                <tavern name="The Last Bell"/>
+                <smithy/>
+                <smithy/>
+                <farmhouse/>
+                <farmhouse/>
+                <farmhouse/>
+                {% for i in 0..6 %}<house/>{% endfor %}
+                {% for i in 0..16 %}<cottage/>{% endfor %}
+                <gate at="road_exit"/>
+            </village>
+        </area>
+    </map>
+}

@@ -172,8 +172,8 @@ fn beds_are_kept_clear() {
 }
 
 /// The street is one line from the edge to the square and every building has a lane to its door, which
-/// leaves the street, the square or another lane: one network. (Lanes wider than a path also have ways
-/// straight out of the square, which end where the last lane leaves them.)
+/// leaves the street, the square or another lane: one network. (The ways out of the square and round its
+/// rings end where the last lane leaves them.)
 #[test]
 fn every_building_has_a_lane_in_one_network() {
     for (i, set) in SETS.iter().enumerate() {
@@ -208,24 +208,94 @@ fn every_building_has_a_lane_in_one_network() {
                         "{what}: lane {l} sets out from nowhere at {at:?}"
                     );
                     if s.at_door == 0 {
-                        // A way out of the square: straight, and a lane leaves its end.
-                        assert_eq!(away(at, lo, hi), 1, "{what}: way {l} isn't from the square");
+                        // A way out of the square or round a ring: another lane leaves its end.
                         let end = *s.points.last().unwrap();
                         let w = s.width.last().unwrap().bed + 1;
-                        let used = v.paving.lines.iter().any(|o| {
-                            o.at_door > 0
+                        let used = v.paving.lines.iter().enumerate().any(|(j, o)| {
+                            j > l
                                 && (o.points[0].0 - end.0)
                                     .abs()
                                     .max((o.points[0].1 - end.1).abs())
                                     <= w
                         });
                         assert!(used, "{what}: way {l} leads nowhere");
-                        let (a, b) = (s.points[0], end);
-                        assert!(a.0 == b.0 || a.1 == b.1, "{what}: way {l} isn't straight");
                     }
                 }
             }
         }
+    }
+}
+
+/// A big village (thirty buildings, `tests/maps/big_village.rml` is one to look at) grows round its square in
+/// rings: about as wide as deep, with houses on every side of the square, near and far, and lanes that branch.
+#[test]
+fn a_big_village_grows_in_rings() {
+    let src = r#"
+import "std/buildings.rml";
+import "std/places.rml";
+component tmap() {
+    <map title="T"><area biome="plains"><village side="left">
+        <square size={17x15}/>
+        <tavern/><smithy/><farmhouse/><farmhouse/>
+        {% for i in 0..6 %}<house/>{% endfor %}
+        {% for i in 0..18 %}<cottage/>{% endfor %}
+        <gate at="road_exit"/>
+    </village></area></map>
+}
+"#;
+    for seed in 0..2 {
+        let v = &villages(src, seed)[0];
+        let (w, d) = v.paving.size;
+        assert!(
+            w * 4 <= d * 5 && d * 4 <= w * 5,
+            "seed {seed}: {w} x {d}, not round"
+        );
+        let (lo, hi) = v
+            .things
+            .iter()
+            .find(|t| t.0.contains("/square"))
+            .map(|t| (t.1, t.2))
+            .expect("a square");
+        let centre = |t: &Standing| ((t.1.0 + t.2.0) / 2, (t.1.1 + t.2.1) / 2);
+        let buildings: Vec<_> = v.things.iter().filter(|t| t.3).collect();
+        assert_eq!(buildings.len(), 28, "seed {seed}");
+        // Every side of the square, and near it as well as far out.
+        let sides = [
+            buildings.iter().filter(|t| centre(t).0 < lo.0).count(),
+            buildings.iter().filter(|t| centre(t).0 > hi.0).count(),
+            buildings.iter().filter(|t| centre(t).1 < lo.1).count(),
+            buildings.iter().filter(|t| centre(t).1 > hi.1).count(),
+        ];
+        assert!(sides.iter().all(|n| *n >= 5), "seed {seed}: {sides:?}");
+        // (Blocks between a footprint and the square.)
+        let far: Vec<i32> = buildings
+            .iter()
+            .map(|t| {
+                (lo.0 - t.2.0)
+                    .max(t.1.0 - hi.0)
+                    .max(lo.1 - t.2.1)
+                    .max(t.1.1 - hi.1)
+            })
+            .collect();
+        let near = far.iter().filter(|f| **f <= 5).count();
+        let out = far.iter().filter(|f| **f >= 15).count();
+        assert!(
+            near >= 4 && out >= 4,
+            "seed {seed}: {near} near, {out} far out of {far:?}"
+        );
+        // The lanes grow as a tree: many leave another lane (along the rings and the ways out), not the square.
+        let paved = paving::paved(&v.paving.lines);
+        let branches = (1..v.paving.lines.len())
+            .filter(|&l| {
+                let (x, z) = v.paving.lines[l].points[0];
+                [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+                    paved
+                        .get(&(x + dx, z + dz))
+                        .is_some_and(|p| p.0 > 0 && p.0 < l)
+                })
+            })
+            .count();
+        assert!(branches >= 8, "seed {seed}: {branches} lanes leave another");
     }
 }
 
@@ -257,7 +327,7 @@ fn houses_gather_round_the_square() {
                     })
                     .count();
                 assert!(
-                    beyond * 3 >= buildings.len(),
+                    beyond * 4 >= buildings.len(),
                     "{what}: {beyond} of {} beyond the square",
                     buildings.len()
                 );
