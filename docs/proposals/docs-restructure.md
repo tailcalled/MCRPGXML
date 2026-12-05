@@ -36,8 +36,10 @@ their status line saying where the result is documented now.
 3. `reference.md` and `conventions.md` from the audit and the code.
 4. **The test: a large map** (user). A fresh agent gets only the reference, the conventions and `rmlc api`, and writes a
    **large** adventure (a small one doesn't test enough). Its report: what was frustrating or nice, which Minecraft features it reached for
-   and which weren't supported, where the docs were wrong or silent. Fix and repeat as needed. Afterwards the map is deleted;
-   the report stays, with the commit hash where the map can still be found.
+   and which weren't supported, where the docs were wrong or silent. Fix and repeat as needed.
+   **The user plays it once and reads it through** (no iterating on the map itself), to judge what should be documented or changed.
+   The agent that wrote it is kept, so it can be asked questions. Only then is the map deleted; the report stays, with the commit
+   hash where the map can still be found.
 5. `design.md`; LANGUAGE.md goes.
 6. The module notes (after the script compiler rewrite is merged: it rewrites SCRIPT.md).
 7. The README.
