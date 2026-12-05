@@ -113,6 +113,10 @@ it came from. Remove items when they're done (the commit message says so).
     what signs hold); floating text (no text displays); a number on a sign a `build` drew (only a building's `sign` follows the
     state); the `error`/`warning` of a library and the choice of seed (nothing in the game).
   - The `waiting` and `who_and_where` exhibits show more with two players.
+  - **Topics as branches, after road trees** (user, 2026-12-05): a trunk road is the tour's order, each topic a branch off it that one
+    walks in and back out of, with a signpost at each junction. That keeps in-order travel.
+  - **Technical exhibits say what a map uses them for** (user, 2026-12-05: their context and significance can be unclear). A pass
+    over the workshop and archive boards: one line each of a situation in an adventure ("a shopkeeper whose prices go up").
 - **The probes it makes redundant**: proposal in docs/COVERAGE.md, "The probes"; nothing removed yet.
 - **What no map reaches**: docs/COVERAGE.md.
 - The dead code found while reading: docs/COVERAGE.md, "Looks dead" (deletion approved, user 2026-12-03:
@@ -121,6 +125,8 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
+- **A bare component name as markup** (`road.thing={road_lamp}` for `{<road_lamp/>}`): shelved (user, 2026-12-05). The user would
+  rather a component name be a value of its own, like an `ItemKind`, than a shorthand; that is a bigger addition, not needed yet.
 - **A comment can reroll random draws** (2026-12-04, noticed in `std/roads.rml`): a random expression's bag is keyed by where it stands
   in its function's text (`src/expand/bags.rs`, offsets from the body's start), so an edit before it in the same function, even a comment,
   changes what it draws. The rule is that an edit reshuffles only later draws of the same expression. Key them by their order among
