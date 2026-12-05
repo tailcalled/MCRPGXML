@@ -53,7 +53,9 @@ wait_for() {
 wait_for '\[Server\] The stations are ready'
 echo "== run the test"
 echo "function xp:test/start" >&3
-echo "tick sprint 10000" >&3
+# More ticks than the whole test takes (about 12000): after a sprint the server goes at normal speed,
+# and pauses once it has been empty for a minute.
+echo "tick sprint 40000" >&3
 wait_for '\[Server\] xp test done'
 echo "stop" >&3
 exec 3>&-

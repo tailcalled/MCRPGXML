@@ -60,11 +60,13 @@ the deck. Very smooth, nobody falls off, and it climbs, turns and has walls, sin
 registry content, so singleplayer doesn't warn. Its price: the keys take a round trip to the server (fine on a local network; sluggish over the
 internet), others see one sitting, and a jump must be imitated if it is wanted at all.
 
-**Still to try: a fence of happy ghasts** (user's idea, 2026-12-04). The fence in 9B was made of shulkers, and `Shulker.push` is empty: they are
-solid but never shove, so whoever is inside one stays inside. `HappyGhast` doesn't override `push`, so it shoves who overlaps with it, and it is
-solid for everybody while it stays still (`canBeCollidedWith`: `isVehicle() || staysStill()`) [both read in the 26.3 client jar]. One
-mob adds 0.05 per tick, less than walking does; several add up. If such railings hold, flat rides with freely standing players
-(ferries, rafts, an airship that flies level) are possible after all. Going up and down was poor without any fence.
+**Still to try: a fence that shoves** (user's idea, 2026-12-04; station 11). A happy ghast is solid for everybody while it "keeps
+still" (a timer, not whether it moves; `canBeCollidedWith`), and mobs shove who overlaps with them. A closer reading of the 26.3 client jar
+showed why 9B's shulkers didn't: a mob shoves a player through the player's own `push`, so `Shulker.push` being empty doesn't matter
+there, but the teams' collision rules do, and 9B's shulkers were in a team whose rule is "never". So station 11 puts a mob of each
+passenger's team in every piece of the fence: happy ghasts that ride (A) or are teleported each by itself (B), and shulkers (C, to check
+the reading). One mob adds 0.05 per tick, less than walking does; several add up. If such railings hold, flat rides with freely standing
+players (ferries, rafts, an airship that flies level) are possible after all. Going up and down was poor without any fence.
 
 So: first pictures nobody stands on (islands, gates, drawbridges); then pictures one can ride and walk about on, for ferries, lifts and
 decks, by this one technique. Background: `docs/research/rpg-runtime.md` section 6.
