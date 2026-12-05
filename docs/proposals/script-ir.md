@@ -70,7 +70,7 @@ Size of the string habit: ~614 places append a command string, ~84 spell `execut
 
 **Likely miscompiles still in master** (found by reading; write the test first).
 **All eight are real and have a test** (2026-12-04): 1, 2, 3, 5 and 6 in `tests/scripts/`, 4, 7, 8 and 6 with an inventory in
-`src/script/net/by_hand.rs`. The net found five more, also in `tests/scripts/`:
+`src/script/net/by_hand.rs`. The net found seven more, also in `tests/scripts/`:
 
 - 9. **A stored `a && b` with a false `a`** (`false_and_anything`): `execute store success score t if a if b` stores nothing when `a` fails; the temporary
   keeps what it held before, which then is the result. The old simulator stored 0.
@@ -79,6 +79,10 @@ Size of the string habit: ~614 places append a command string, ~84 spell `execut
 - 11. **`3~3`** is 0 (`range_of_one_number`): `random value 3..3` is an error in the game.
 - 12. **Arguments** are computed in the order of the params, not as written (`named_arguments`).
 - 13. **Several `when`s on one state** are checked in the order of their names, `when-2` before `when` (`watchers_in_source_order`).
+- 14. **A real divided by more than 214 748.36** is wrong (`real_divided_by_a_large_number`): `100 * remainder` overflows; docs/EXPANSION.md left the
+  two `×10` steps for later.
+- 15. **`real / int` with an int beyond 21 474 836** (`real_and_a_large_int`): the evaluator widens the int first (and that wraps); the compiled code
+  divides by the int as it is, and gets something else again.
 
 1. **`real * real` and `real / real` with two calls.** `half(a) * half(b)` computes `half(b)²`. The fix in `3f0a72b` covered comparisons, arguments and text, not `ir.rs:742-745` and `:770-773`, which use a call's result score directly.
 2. **Text with a state followed by a call that changes it**: `"{n} {bump()}"` shows the new `n`. `text.rs:402-407` copies calls but not state reads; arguments copy both (`ir.rs:686-691`).

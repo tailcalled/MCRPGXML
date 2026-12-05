@@ -2085,6 +2085,17 @@ meant to become the interpreter of `rmlc test`. Its module comments are the exac
 - Policies also hold for functions that never wait but come back to themselves (`src/reference/calls.rs` has the
   table; `choose.rs` has questions).
 
+**Readings taken where the language doesn't say** (narrowest, natural; questions for the user):
+- A function that never waits and is `restarting` stops *there and then* when it starts over, with the calls it waits for; one that waits stops
+  at the end of its running piece (as the frames do). `queued`: the waiting call runs as soon as the running one ends, before that one's caller goes on.
+- A started call (`fork`, an event, a `when`) of a function that never waits runs at once; of one that waits, when the piece ends.
+- Several `when`s that read a state: in tree order, then as written; a `when` reads every state its value names, on both sides of an `if`.
+- After a `choose`, `player` is who answered *in the call the `choose` is in*; the function that waited for it keeps its own `player`.
+- The answer to a question is shown like a spoken line but doesn't wait to be read. A newer question outside a lock takes the place of an
+  open one for that player; inside a lock it doesn't.
+- A call made from the console between two ticks counts its waits from the next tick (as the game does: section 29 of
+  minecraft-tech.md). What a function that never waits starts, called that way, begins in the next tick in the compiled map, not at once.
+
 **The contract with compiled code.** The net finds its way by names the compiler promises ("Naming"): functions
 `<instance>/<fn>`, `<instance>/on.<event>`, `<instance>/when-2`, `<instance>/when-2.check`; a state in
 `#<instance>.<state> <ns>.state`; `<ns>:load` and `<ns>:tick`; chat as `tellraw`, a question's options as clickable

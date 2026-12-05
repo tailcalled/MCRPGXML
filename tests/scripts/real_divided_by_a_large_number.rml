@@ -1,0 +1,15 @@
+// A real divided by one beyond 214 748.36: floored to hundredths like any other.
+// run: 0 server go
+// ticks: 0
+// expect: q=-1 r=49
+// todo: `100 * remainder` overflows past that (the "two ×10 steps" docs/EXPANSION.md, "Numbers", leaves for later)
+component real_divided_by_a_large_number() {
+    <record/>
+    pub state t: int = 400000;
+    pub state q: real = 0.0;
+    pub state r: real = 0.0;
+    pub fn go() {
+        q = (-2.75) / t;
+        r = 200000.0 / 400000.5;
+    }
+}
