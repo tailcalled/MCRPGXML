@@ -115,8 +115,9 @@ it came from. Remove items when they're done (the commit message says so).
   - The `waiting` and `who_and_where` exhibits show more with two players.
   - **Topics as branches, after road trees** (user, 2026-12-05): a trunk road is the tour's order, each topic a branch off it that one
     walks in and back out of, with a signpost at each junction. That keeps in-order travel.
-  - **Technical exhibits say what a map uses them for** (user, 2026-12-05: their context and significance can be unclear). A pass
-    over the workshop and archive boards: one line each of a situation in an adventure ("a shopkeeper whose prices go up").
+  - **The syntax exhibits are unclear** (user, 2026-12-05: string escapes and the like; reactive ones are visual enough). Their point
+    is in the source, not the world: each board shows the line of source and what it became, e.g. a sign saying `He said "hi"` next to
+    `"He said \"hi\""`. What can't be shown that way stays in the archive at the end.
 - **The probes it makes redundant**: proposal in docs/COVERAGE.md, "The probes"; nothing removed yet.
 - **What no map reaches**: docs/COVERAGE.md.
 - The dead code found while reading: docs/COVERAGE.md, "Looks dead" (deletion approved, user 2026-12-03:
