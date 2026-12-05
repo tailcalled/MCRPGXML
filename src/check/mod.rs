@@ -65,7 +65,8 @@ use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
 
 pub use compile_time::CompileTime;
-pub use env::{Env, Origin};
+pub use env::{BUILTIN_TYPE_NAMES, Env, Origin};
+pub use events::{BROADCAST_EVENTS, BuiltinValue, ELEMENT_EVENTS, builtin_values};
 pub use flow::exits;
 pub use sources::{
     Finding, FnReads, PURE_NOTE, REACTIVE_SOURCES_NOTE, UnseenAt, impure, unobservable,

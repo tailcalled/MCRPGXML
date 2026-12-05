@@ -28,6 +28,10 @@ it came from. Remove items when they're done (the commit message says so).
   started twice on load. Fix candidates: run the `when` checks of the first load in the first tick the
   frames' chunk is loaded (`execute if loaded`; needs the server to say when that is, and a ruling that
   "on load" may mean "once the world is there"), or keep the policies in scores instead of selectors.
+- **`quest.hint(line)` does nothing** (std/quests.rml; the Lamplighter calls it, `areas/emberwick.rml`): it is
+  an empty `pub fn` because text passed to a function isn't supported at runtime (a call is left out, with a
+  warning). Blocked on text params in runtime functions; then give it a body (`party.say` with the quest's
+  title). Its doc comment says so, so `rmlc api` shows it.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;

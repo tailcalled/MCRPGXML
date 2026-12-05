@@ -84,6 +84,7 @@ cargo clippy --all-targets && cargo fmt
 cargo run -- parse examples/lamplighter/map.rml [--dump]   # parse a map and everything it imports
 cargo run -- check examples/lamplighter/map.rml           # resolve + type-check; non-zero only on errors
 cargo run -- explain examples/tiny/map.rml [path]         # expanded tree, with where every value came from
+cargo run -- api [NAME] [--part maps|components]         # std and the prelude as headers (what a map author needs), or one name
 scripts/gen-registries.sh                                 # regenerate data/26.3/ id lists from server.jar
 cargo run -- gen-colors                                   # regenerate data/26.3/block_colors.txt from the local client jar (~/.minecraft)
 cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a map to a world folder

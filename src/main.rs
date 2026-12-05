@@ -144,6 +144,17 @@ enum Command {
         #[arg(long)]
         cut: Option<i32>,
     },
+    /// Print the library as headers: the prelude (built in) and std/, with signatures, doc
+    /// comments and public members, no bodies. Part 1 is for making maps, part 2 for writing
+    /// components (builds, road designs, attachments).
+    Api {
+        /// Only declarations named NAME: a component, an element, an enum, `palette` (for
+        /// `palette.*`), `Party` (for `Party.*`), or a member (`say`).
+        name: Option<String>,
+        /// Only one part: `maps` or `components`.
+        #[arg(long)]
+        part: Option<String>,
+    },
     /// Regenerate the renderer's colour table (data/26.3/block_colors.txt) from the block
     /// textures in the local client jar, read in place (nothing is downloaded or copied).
     GenColors {
@@ -342,6 +353,37 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Api { name, part } => {
+            let part = match part.as_deref().map(|p| (p, rml::api::Part::from_word(p))) {
+                None => None,
+                Some((_, Some(p))) => Some(p),
+                Some((p, None)) => {
+                    eprintln!("`--part {p}`: give `maps` or `components`");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let lib = match rml::api::Library::load() {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let opts = rml::api::Options {
+                part,
+                name: name.clone(),
+            };
+            let out = rml::api::render(&lib, &opts);
+            if out.trim().is_empty() {
+                eprintln!(
+                    "nothing in the library is named `{}`",
+                    name.unwrap_or_default()
+                );
+                return ExitCode::FAILURE;
+            }
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
         Command::GenColors { jar, out } => {
             let jar = jar.unwrap_or_else(|| {
                 let home = std::env::var_os("HOME").unwrap_or_default();

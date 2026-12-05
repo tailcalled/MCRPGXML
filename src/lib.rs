@@ -13,6 +13,7 @@
 //! with `nbt`, `compress`, `rng` and `version` underneath; `files` is the in-memory output tree
 //! and `demo` a hand-built test world. `render` draws a world as PNG pictures for checking by eye.
 
+pub mod api;
 pub mod build;
 pub mod check;
 pub mod compile;

@@ -565,7 +565,7 @@ fn builtin_type(name: &str) -> Option<Ty> {
     })
 }
 
-const BUILTIN_TYPE_NAMES: [&str; 15] = [
+pub const BUILTIN_TYPE_NAMES: [&str; 15] = [
     "int",
     "real",
     "bool",
@@ -664,6 +664,9 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
+        }
+        for f in 0..nfiles {
+            self.check_aliases(FileId(f as u32));
         }
         // Record types are types (`children: [step]`): their ids, before any is collected
         // (each component, test and native element below adds one entry, in this order).
@@ -829,6 +832,46 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// An import alias named like a property namespace (`import "lib.rml" as palette;`) would
+    /// make `palette.wall` mean two things, in markup (`<x palette.wall="stone">`,
+    /// `<palette.thing/>`) as in expressions: an error at the import, and the alias is dropped so
+    /// the namespace keeps its meaning.
+    fn check_aliases(&mut self, file: FileId) {
+        let aliases: Vec<(String, Span)> = self.env.scopes[file.0 as usize]
+            .aliases
+            .iter()
+            .map(|(name, (_, span))| (name.clone(), *span))
+            .collect();
+        for (name, span) in aliases {
+            if !self.is_property_namespace(file, &name) {
+                continue;
+            }
+            let prefix = format!("{name}.");
+            let mut props: Vec<String> = self
+                .env
+                .props
+                .iter()
+                .filter(|p| p.name.starts_with(&prefix))
+                .map(|p| p.name.clone())
+                .collect();
+            props.sort_unstable();
+            props.dedup();
+            self.error(
+                Diagnostic::error(
+                    span,
+                    format!(
+                        "import alias `{name}` clashes with the property namespace `{name}` ({})",
+                        suggest::list(&props, 4)
+                    ),
+                )
+                .note(format!(
+                    "`{name}.x` would mean two things, in markup and in expressions: give the import another name (`as {name}_lib`), or import it without `as` and use its names directly"
+                )),
+            );
+            self.env.scopes[file.0 as usize].aliases.remove(&name);
         }
     }
 

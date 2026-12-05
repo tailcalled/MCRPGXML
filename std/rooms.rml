@@ -1,4 +1,4 @@
-// std/rooms.rml: furniture, and the kinds of room buildings are made of (docs/STRUCTURES.md).
+// std/rooms.rml: furniture, and the kinds of room buildings are made of.
 //
 // Furniture is written facing forward like everything else: its front (where you sit, open
 // it, stand at it) is the -z side, and its back the +z side, which `at="wall"` puts against
@@ -182,8 +182,8 @@ component pedestal(children: [Prop | Entity] = []) {
 
 
 // ===================== Rooms =====================
-// Each takes the room's `weight` (its share of the floor) and forwards the rest (`door`) to
-// the `<room>`; what's written inside goes in with the furniture.
+// Each passes `weight` (its share of the floor) and the rest of its attributes (`door`) on to
+// its `<room>`; what's written inside goes in with the furniture.
 
 // Where people sleep.
 component bedroom(weight: int = 1, beds: int = 1, children: [Prop | Entity] = [], ..rest) {

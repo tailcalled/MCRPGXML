@@ -1,5 +1,6 @@
-// std/quests.rml: quests, their steps and rewards, and the quest journal (docs/LANGUAGE.md
-// §9 "Quests"; docs/SCRIPT.md "Quests"). Written on general features only: records, `when`
+// std/quests.rml: quests, their steps and rewards, and the quest journal. Import it
+// (`import "std/quests.rml";`) in every file that writes `<quest>`, `<step>` or `<reward>`.
+// Written on general features only: records, `when`
 // blocks, `pub state` / `pub let`, styled text (`<text>`), a `static` handler of the `join`
 // event and a usable, bound item. The compiler knows nothing about quests: a map that wants other quests doesn't
 // import this file and writes its own on the same features.
@@ -94,8 +95,8 @@ component quest(title: text, main: bool = false, active: bool = false,
         emit abandoned;
     }
 
-    // A hint for the party. Not shown yet: text passed to a function isn't supported at
-    // runtime, so a call is left out, with a warning.
+    // A hint for the party. Does nothing yet: text passed to a function isn't supported at
+    // runtime, so a call is left out, with a warning. Use `party.say(...)` meanwhile.
     pub fn hint(line: text) { }
 
     fn announce_first() {
@@ -158,7 +159,7 @@ component quest_journal() {
     </book>
 
     // `static`: the journal shows every quest, whichever journal it is (one detector for
-    // the type, docs/SCRIPT.md "Using items").
+    // the type, however many journals there are).
     static fn open() {
         player.tell(<text><gold>"== Quests =="</gold></text>);
         if !any_started() { player.tell(<text><gray>"No quests yet."</gray></text>); }
