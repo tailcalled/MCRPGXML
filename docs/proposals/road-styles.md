@@ -281,17 +281,16 @@ them, so a street could only take what they had left. Now a main street runs fro
 its whole bed, and a house is placed together with its lane or not at all. That gives room and reachability without
 special cases, and it made the villages look like villages: houses line a street with a gate at its end.
 
-**Revised (2026-12-05): houses gather round the square again.** Scored by how far down the street their door
-was, a village lined its street: Emberwick read as a road town with its square halfway along, and `cluster` means
-houses round a square (user). Now a place is scored by how near its door is to the square as the crow flies; the
-street is still laid first, but the outline cuts it, so it runs only from the gate to the square. Lanes wider than a
-path can't pass between houses that gather a block or two apart, so with those the square also gets straight lanes
-out of its other sides before any house, cut back afterwards to where the last lane joins them. A round village is
-wider along the road than one down a street, so a block aside counts 1.5 and past a width each costs more (Emberwick
-fits its `length` on seeds 0-19 and 42 with that). Considered: a
-separate `layout="street"` for the old arrangement. Not added: with the street no longer guiding placement it
-didn't fall out as a parameter, and a wide street (`road.width={5}`) to a square near the gate shows a high
-street as well.
+**Revised (2026-12-05): villages grow round the square in rings.** Scored by how far down the street their door
+was, a village lined its street: Emberwick read as a road town, and a village of thirty houses (`tests/maps/big_village.rml`)
+was a long street with houses on both sides (user: a cluster should be roundish, in layers round the square). Now a
+place is scored by how near its door is to the square as the crow flies, and a big village gets ring lanes round the
+square (arcs between straight ways out of it), laid before the houses and cut back afterwards to where lanes join
+them (docs/STRUCTURES.md, "`cluster`"). The street is still laid first, but the outline cuts it, so it runs only
+from the gate to the square. A round village is wider along the road than a street town; its shape is not bent to
+fit an area's `length` (user: `length` belongs to `layout="route"`): a village that doesn't fit is the area's
+error, as before. Considered: a separate `layout="street"` for the street town. Not added: it didn't fall out as a
+parameter once the street no longer guided placement.
 
 **Lanes follow the street.** `road.width` on a village is its main street. Lanes are about half of that
 (3 for 5 and 7, else 1), `road.lanes` says otherwise. Considered: a second element property `lane` with a road design of
