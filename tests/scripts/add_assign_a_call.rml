@@ -1,0 +1,15 @@
+// `x += f()` is `x = x + f()`: `x` is read before the call that changes it.
+// run: 0 server go
+// ticks: 0
+// expect: x=15 y=15 z=-5
+// todo: `x += f()` adds to what `f` made of `x`
+component add_assign_a_call() {
+    <record/>
+    pub state x: int = 5;
+    pub state y: int = 5;
+    pub state z: int = 5;
+    pub fn fx() -> int { x = 100; return 10; }
+    pub fn fy() -> int { y = 100; return 10; }
+    pub fn fz() -> int { z = 100; return 10; }
+    pub fn go() { x += fx(); y = y + fy(); z -= fz(); }
+}

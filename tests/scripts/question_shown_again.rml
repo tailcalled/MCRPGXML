@@ -1,0 +1,25 @@
+// The same player is shown an open question again after a second at the earliest.
+// run: 0 alex talk
+// run: 10 alex talk
+// run: 20 alex talk
+// run: 21 alex answer Yes
+// ticks: 25
+// expect: t=1
+// says: alex: Choose:
+// says: alex:   [Yes]
+// says: alex:   [No]
+// says: alex: Choose:
+// says: alex:   [Yes]
+// says: alex:   [No]
+// says: alex: alex: Yes
+// says: bo: alex: Yes
+// says: alex: thanks
+// todo: the current compiler shows a question to one player only
+component question_shown_again() {
+    <record/>
+    pub state t: int = 0;
+    pub exclusive fn talk() {
+        choose { "Yes" => t = 1, "No" => t = 2, }
+        player?.tell("thanks");
+    }
+}

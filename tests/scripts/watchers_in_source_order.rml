@@ -1,0 +1,14 @@
+// Several `when`s that read one state are checked in the order they are written, also after the ninth.
+// run: 0 server go
+// ticks: 0
+// expect: t=123
+// todo: they are checked in the order of their names (`when-2` before `when`)
+component watchers_in_source_order() {
+    <record/>
+    pub state t: int = 0;
+    pub state n: int = 0;
+    when n == 1 { t = t * 10 + 1; }
+    when n changes { t = t * 10 + 2; }
+    when n > 0 { t = t * 10 + 3; }
+    pub fn go() { n = 1; }
+}

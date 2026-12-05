@@ -1,0 +1,17 @@
+// `wait if a {..} else if b {..}`: the second condition is computed only when the first doesn't hold.
+// run: 0 server go
+// run: 5 server go
+// ticks: 12
+// expect: t=1912
+// todo: every condition of a `wait if` is computed, the last one first
+component wait_if_in_order() {
+    <record/>
+    pub state t: int = 0;
+    pub state first: bool = true;
+    pub fn mark(k: int) -> bool { t = t * 10 + k; return first == (k == 1); }
+    pub concurrent fn go() {
+        wait if mark(1) { 2t } else if mark(2) { 3t } else { 4t };
+        if first { t = t * 10 + 9; }
+        first = false;
+    }
+}

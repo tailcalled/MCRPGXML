@@ -2049,6 +2049,87 @@ on its floor.
 
 ## Testing
 
+### The safety net
+
+Three judges of compiled functions that know nothing of how they were compiled
+(docs/proposals/script-ir.md, section 6): what a program *means* (the reference interpreter), what its
+commands do *as we understand them* (the simulator), and what they *do* (the real server).
+
+| What | Where | Run |
+|---|---|---|
+| The reference interpreter, over the checked syntax tree | `src/reference/` | `cargo test reference::` |
+| Random programs, meaning against compiled code in the simulator, with poison | `src/script/net/` | `cargo test net:: -- --nocapture` |
+| Kept programs, with what has to come out | `tests/scripts/*.rml` | the same |
+| The simulator against the server: 300 programs and the command facts | `scripts/net-server.sh` | by hand, a few minutes |
+
+**The switch.** The language's decided semantics need the new compiler, so for now much fails. One constant,
+`script::net::REWRITTEN`, says whether that counts: while it is `false`, failures are printed and don't fail the
+suite (a kept program with a `// todo:` line has to fail, so the line goes when it passes); `true` makes every one of
+them count, the `// todo:` lines included. (LANGUAGE.md and the sections above describe the compiler as it is until then.)
+
+**The reference interpreter** (`crate::reference::Machine`) runs the functions of an expanded map from the syntax tree, with the
+checker's tables and the evaluator's own operators, and nothing of the script compiler. `load`, `join`, `call`, `tick`,
+`answer` and `leave` drive it; states, a trace of chat lines and world effects come out. It covers the whole statement
+language but `cutscene`, locals and states of every runtime type, optionals, `when`, events, waits, policies and questions; it
+stops with "unsupported" at anything else (`static` members, inventories, entities, the `box`, `x is ref T`). It is
+meant to become the interpreter of `rmlc test`. Its module comments are the exact description of the order of things:
+
+- Left to right, each thing read when it is reached; arguments as they are written. `x += f()` is `x = x + f()`. Only the side that is needed
+  of `&&`, `||`, `??`, `if`, `wait if`.
+- An assignment checks every `when` that reads the state (on whichever side of an `if`), in tree order, then in
+  the order they are written, each with its block before the next. The new value is remembered before the block runs.
+- A call started in a piece (`fork`, `emit`, a `when`, a call statement) of a function that can wait begins when the
+  piece ends, in the same tick; one of a function that never waits runs there and then.
+- Of the calls that can go on at once, the one started first goes first. Calls due in one tick are resumed one after
+  another, and what one of them starts runs before the next. *Which* of two calls due in the same tick comes first isn't promised.
+- Policies also hold for functions that never wait but come back to themselves (`src/reference/calls.rs` has the
+  table; `choose.rs` has questions).
+
+**The contract with compiled code.** The net finds its way by names the compiler promises ("Naming"): functions
+`<instance>/<fn>`, `<instance>/on.<event>`, `<instance>/when-2`, `<instance>/when-2.check`; a state in
+`#<instance>.<state> <ns>.state`; `<ns>:load` and `<ns>:tick`; chat as `tellraw`, a question's options as clickable
+lines `[Option]` with a `/trigger` command. And by who may rely on which score:
+
+- **Poison** (`src/script/net/poison.rs`). A score in `<ns>.var` belongs to the function it is named after
+  (`#<instance>/<fn>.<anything>`; a `when`'s `.check` is a function of its own), `#sys.<anything>` to the runtime, any other
+  is a temporary of nobody. *At a call, and when it returns, the temporaries are garbage, and all of the callee's own
+  scores.* So a function that comes back to itself finds its scores
+  overwritten: **whoever makes the call saves what it still needs.** Two things get through: the params going in
+  (`#<fn>.<param>`, `#<fn>.<param>.<anything>`), the result coming back (`#<fn>.ret`, `#<fn>.ret.<anything>`), until the next call.
+- A call is running the function's own id. Its pieces (`<fn>.<anything>`) are the same call, however they are reached.
+- `<fn>.resume` runs one piece of a call that waits, as its frame. When it begins and ends, all of `<ns>.var` but
+  `#sys.` is garbage: only what is on the frame survives a wait. The same when a command chain ends.
+- Scores in other objectives, entities' scores, tags and command storage are never touched.
+
+A garbage score isn't overwritten; reading it gives a wrong value. So copying one about (saving a local nobody will need) is fine.
+To change the contract, change `poison.rs` and this list together.
+
+**Generated programs** (`generate.rs`). A program is one component rooted in a `<record>`, with states, two to seven
+functions, up to two `when`s, perhaps a second component inside it that has events, and a short script of who
+calls `go` when (Alex, Bo, the server) and who leaves. 200 are in one map, compiled once. Each is played on
+the reference and in the simulator, with all rolls low, then all high, and after every tick every state has
+to be equal; at the end also the chat, line by line. `mark(k)` makes the state `t` `t * 31 + k` and gives `k` back, so the
+order of everything is in one number. Every program ends (what can come back to itself takes `fuel`). A program whose outcome
+depends on which of two calls due in one tick comes first is played but not judged.
+`RML_NET_COUNT` (200) and `RML_NET_SEED` (1) choose how many and which; `RML_NET_SHRINK=n` makes the first `n`
+failures small and prints them (a failing run after the switch does that anyway). `RML_NET_AVOID='wait;&&'` leaves
+out the programs whose source has one of these texts, to see what is wrong besides something known.
+
+**Kept programs.** What the shrinker prints goes into `tests/scripts/<name>.rml`, the component renamed `<name>`,
+with what has to come out, and stays. Random programs are never kept. The comment lines (`run`, `ticks`, `expect`,
+`says`, `todo`) are explained in `src/script/net/kept.rs`. The same form holds the hand-written ones: the bugs of the
+proposal's section 1.2, the policies of functions that come back to themselves, and questions. Four tests that need an entity, a
+dialog or an inventory are in `src/script/net/by_hand.rs`.
+
+**The server run** (`scripts/net-server.sh`). One datapack holds 300 generated programs (what compiles whole and
+draws nothing at random; there are no players) and the **command facts** (`src/script/net/facts.rs`): one tiny function for each
+thing the simulator assumes about a single command. The programs run twice, first one after the other, then all overlapping. Every score is
+then read from the console and compared with the simulator's; all differences are listed. Run it after
+changing `sim.rs`, the generator or the Minecraft version, and when the compiler uses a command in a new way
+(add a fact for it). It uses the smoke test's lock, RAM rule and port. What needs a player (inventories, clicks, `player` after a wait) it can't judge.
+
+### The rest
+
 - `src/script/ir/tests.rs`: expression exactness against the evaluator (see Numbers).
 - `src/script/tests.rs`: small maps through the whole pipeline, run in the interpreter
   (`src/script/sim.rs`): state, `if` chains and `return`, loops, `wait` resuming as the player,

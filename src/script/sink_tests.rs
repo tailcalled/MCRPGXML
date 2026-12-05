@@ -490,9 +490,11 @@ fn a_reapplied_max_health_keeps_the_share_of_health_left() {
     assert_eq!(s.max_health.get(&b), Some(&16.0));
     // The boss bar's maximum follows (hundredths of the maximum).
     assert!(
-        s.functions.values().flatten().any(|l| l.contains(
+        s.functions.values().flat_map(|f| f.iter()).any(|l| {
+            l.contains(
             "store result bossbar m:m/map/area/b max run attribute @s minecraft:max_health get 100"
-        )),
+        )
+        }),
         "no boss bar maximum"
     );
     s.health[b] = 5.0;

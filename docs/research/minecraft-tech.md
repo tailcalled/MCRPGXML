@@ -1057,8 +1057,8 @@ the compiler's interpreter predicts).
   name); `ObjectiveArgument` has no length check. So holders like
   `#tiny_hollow/map/first_light/step.done` work [SERVER].
 - **`return run function f`** inside `execute if ... run` ends the calling function once `f`
-  returns, when `f` ends in an explicit `return` (the compiler always writes one; the behaviour
-  of `return run` on a function *without* `return` was not checked) [SERVER: the probe's
+  returns, when `f` ends in an explicit `return` (the compiler always writes one; without
+  one it is a failure: section 29) [SERVER: the probe's
   `if`/`else if` chain and loops give the expected scores].
 - **`schedule function <id> <n>t append`** runs later as the server [SERVER: the probe's
   `wait 10t`]. `execute as @a[tag=...,limit=1] at @s run ...` in the scheduled function
@@ -1515,3 +1515,35 @@ click need a real client to confirm.
   trapdoor beside it moves.
 - **A fence gate** opened by a player facing its front turns round first (`facing` becomes the
   player's direction), to open away from them.
+
+## 29. What single commands do (2026-12-04) [SERVER]
+
+From the command facts (`src/script/net/facts.rs`, run by `scripts/net-server.sh`), which the simulator (`src/script/sim.rs`) has
+to agree with:
+
+- **An operation on a score that isn't set** makes it 0 first, on either side: after `a = never`, `never` is 0. Also when the operation
+  then fails (`/=` by it). A comparison with an unset score is false and `matches` is false, so `unless` holds; nothing is made.
+- **An objective that doesn't exist**: every command that names it fails, `execute unless score` too (it doesn't count as "unless").
+- **Results**: `scoreboard players set` gives the value set, `add` and `operation` the new value.
+- **`execute store`**: several `store`s in one command all get the result. A command that fails stores 0. When the
+  context finds nobody (`as @e[...]` empty, an `if` that fails before `run`) nothing is stored: the score keeps its value. Without
+  `run` the **last** condition is the command: 0 if it fails, but when an earlier one fails nothing is stored, as above.
+- **A function without a `return`** has no result at all: `execute store ... run function f` leaves the score as it was, for `result` and for `success`.
+  **`return run function f`** of such a function is a failure: 0, not successful. `return run <a command that fails>` and `return fail` are failures too.
+  After `return run` nothing more of the function runs, whatever came out.
+- **`execute as <several> run return run ...`** ends the function with the first one; the others don't run.
+- **`random value 3..3` fails** (and stores 0): a range needs at least two numbers.
+- **`execute as @e[...]`** finds entities of one block section in the order they were made, also after some were removed. All conditions are tested before the first
+  `run`; then each context runs to its end, with every function it calls, before the next. One picked already still runs when an
+  earlier one killed it, `@s` still names it, and its scores can be written and read.
+- **`tag ... add`** fails when nobody's tags changed. `tellraw`, `title`, `effect give`, `playsound`, `clear`, `give` fail with nobody to get them.
+- **The tick function runs before the clock goes on and before scheduled functions**: in one server tick first `#minecraft:tick` (at game time T), then
+  the time becomes T+1, then the scheduled functions due at T+1. So a call from a click, the console or a scheduled function that sets `wake = gametime + 1` is
+  resumed by the second tick function from there, not the next.
+- **`schedule function f 2t append` twice** for the same tick runs `f` once.
+- **The command limit** (65 536 per chain) counts `execute ... run return run function f` as two. The rest of the chain is dropped without a word.
+- **A world's very first load**: the load function runs before any chunk is there. `if loaded` fails, also after `forceload add` in the same
+  function. `summon` and `execute summon` work, but `@e` doesn't find what they made until the chunk has loaded (a second later it does).
+- **Storage as a stack**: `data modify ... list append value {}`, `execute store result storage ... list[-1].a int 1 run ...`,
+  `data get ... list[-1].a`, `data remove ... list[-1]` work as they read; `data get` of a list gives its length; a path into an empty list fails.
+- **A macro function** called `with storage` a path that isn't there fails and doesn't run.

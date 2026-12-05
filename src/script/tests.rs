@@ -7,6 +7,10 @@ use crate::check::check_str;
 use crate::compile::{Compiled, compile};
 use crate::syntax::diag::Severity;
 
+/// A function called between two ticks gets its first tick of waiting from the second one
+/// ([`Sim::run_ticks`]): what it waits for comes this much later.
+const BEGIN: u64 = 1;
+
 fn build(src: &str) -> Compiled {
     let checked = check_str(src);
     assert_eq!(
@@ -192,7 +196,7 @@ fn wait_resumes_later_as_the_player_who_started() {
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
     assert_eq!(st(&s, "n"), Some(1));
-    s.run_ticks(19);
+    s.run_ticks(BEGIN + 19);
     assert_eq!(st(&s, "n"), Some(1));
     s.run_ticks(1);
     assert_eq!(st(&s, "n"), Some(2));
@@ -237,11 +241,11 @@ fn overlapping_calls_each_keep_their_own_locals_and_params() {
     ));
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     use_lever(&c, &mut s);
     s.run_ticks(5);
     assert_eq!(st(&s, "log"), Some(1));
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     assert_eq!(st(&s, "log"), Some(12));
     // Two forked calls with different arguments. `both` doesn't wait, so it runs outside any
     // frame: the calls it starts begin at the next tick's dispatcher run.
@@ -272,7 +276,7 @@ fn exclusive_ignores_a_call_while_one_runs() {
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
     use_lever(&c, &mut s);
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     use_lever(&c, &mut s);
     assert_eq!(st(&s, "n"), Some(1));
     // A caller of an ignored call goes on at once.
@@ -282,7 +286,7 @@ fn exclusive_ignores_a_call_while_one_runs() {
     assert_eq!(st(&s, "n"), Some(11));
     // Once it ended, a call runs again.
     use_lever(&c, &mut s);
-    s.run_ticks(10);
+    s.run_ticks(BEGIN + 10);
     assert_eq!(st(&s, "n"), Some(22));
     assert_frames_gone(&s);
 }
@@ -306,7 +310,7 @@ fn a_restarting_function_may_restart_itself_while_it_runs() {
     use_lever(&c, &mut s);
     // Each call cancelled itself by starting the next (which ran once it had yielded).
     assert_eq!(st(&s, "n"), Some(3));
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     assert_eq!(st(&s, "m"), Some(1));
     assert_frames_gone(&s);
 }
@@ -330,7 +334,7 @@ fn queued_calls_run_one_after_another_in_order() {
     use_lever(&c, &mut s);
     use_lever(&c, &mut s);
     assert_eq!(st(&s, "log"), Some(1));
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     // The first ended, and the second started at once.
     assert_eq!(st(&s, "log"), Some(112));
     s.run_ticks(5);
@@ -363,13 +367,13 @@ fn restarting_cancels_the_running_call_and_what_it_waits_for() {
     ));
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     use_lever(&c, &mut s);
     assert_eq!(st(&s, "n"), Some(2));
     s.run_ticks(5);
     // The first call's `slow` was cancelled with it.
     assert_eq!(st(&s, "m"), Some(0));
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     assert_eq!(st(&s, "m"), Some(1));
     assert_eq!(st(&s, "n"), Some(102));
     assert_frames_gone(&s);
@@ -379,7 +383,7 @@ fn restarting_cancels_the_running_call_and_what_it_waits_for() {
     use_lever(&c, &mut s);
     s.run_ticks(1);
     assert_eq!(st(&s, "after"), Some(1));
-    s.run_ticks(10);
+    s.run_ticks(BEGIN + 10);
     assert_eq!(st(&s, "n"), Some(204));
     assert_frames_gone(&s);
 }
@@ -428,7 +432,7 @@ fn a_call_goes_on_without_its_player_when_they_leave() {
     use_lever(&c, &mut s);
     s.call(&c.report.handlers[0].function.to_string(), Some(bob));
     s.leave(0);
-    s.run_ticks(10);
+    s.run_ticks(BEGIN + 10);
     assert_eq!(st(&s, "n"), Some(2));
     let said = s.said();
     assert!(said.contains(&"bob: still here".to_string()), "{said:?}");
@@ -462,7 +466,7 @@ fn parallel_runs_its_branches_together_and_goes_on_when_all_end() {
     ));
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     assert_eq!((st(&s, "x"), st(&s, "n")), (Some(3), Some(0)));
     s.run_ticks(5);
     assert_eq!((st(&s, "y"), st(&s, "n")), (Some(1), Some(4)));
@@ -516,7 +520,7 @@ fn a_function_that_waits_may_call_itself() {
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
-    s.run_ticks(3);
+    s.run_ticks(BEGIN + 3);
     assert_eq!(st(&s, "n"), Some(33));
     assert_frames_gone(&s);
 }
@@ -541,7 +545,7 @@ fn calls_wait_for_waiting_functions_and_fork_does_not() {
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
     assert_eq!(st(&s, "n"), Some(0));
-    s.run_ticks(5);
+    s.run_ticks(BEGIN + 5);
     // slow() finished (n = 1), then n *= 10, then fork starts slow again and goes on.
     assert_eq!(st(&s, "n"), Some(10));
     assert_eq!(st(&s, "m"), Some(10));
@@ -651,7 +655,7 @@ fn dialogue_lines_go_to_players_near_the_speaker_and_wait_to_be_read() {
         s.said()
     );
     assert_eq!(st(&s, "n"), Some(0));
-    s.run_ticks(u64::from(super::stmt::read_ticks("Hello there.".len())));
+    s.run_ticks(BEGIN + u64::from(super::stmt::read_ticks("Hello there.".len())));
     assert_eq!(st(&s, "n"), Some(1));
 }
 
@@ -879,6 +883,8 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     let checked = crate::check::check_path(&path);
     let c = compile(&checked, 42).unwrap();
     let mut s = Sim::new(&c.pack);
+    // Somebody to hear what is said.
+    s.join("alex");
     s.call("script_probe:load", None);
     s.call(&c.report.handlers[0].function.to_string(), None);
     s.call("script_probe:script_probe/go", None);
@@ -901,7 +907,8 @@ fn script_probe_runs_like_the_smoke_test_expects() {
         "{:?}",
         s.said()
     );
-    s.run_ticks(60);
+    s.leave(0);
+    s.run_ticks(BEGIN + 60);
     assert_eq!(get(&s, "#script_probe/map/probe_room.pulls"), Some(102));
     assert_eq!(get(&s, "#script_probe.waited"), Some(11));
     // Item checks with nobody online (the smoke test runs check_hands as Mira, which the
@@ -929,7 +936,7 @@ fn script_probe_runs_like_the_smoke_test_expects() {
             s.call(&format!("script_probe:script_probe/{f}"), None);
         }
     }
-    s.run_ticks(30);
+    s.run_ticks(BEGIN + 30);
     assert_eq!(get(&s, "#script_probe.both"), Some(12));
     assert_eq!(get(&s, "#script_probe.solo"), Some(11));
     assert_eq!(get(&s, "#script_probe.line"), Some(1212));

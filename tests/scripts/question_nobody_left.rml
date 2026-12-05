@@ -1,0 +1,16 @@
+// Everybody who was shown the question has left: nothing is chosen, and the lock is free again.
+// run: 0 alex talk
+// run: 1 alex leave
+// run: 4 bo talk
+// run: 5 bo answer No
+// ticks: 8
+// expect: t=2
+// todo: the answer isn't shown like a spoken line
+component question_nobody_left() {
+    <record/>
+    pub state t: int = 0;
+    pub exclusive fn talk() {
+        choose { "Yes" => t = 1, "No" => t = 2, }
+        player?.tell("thanks");
+    }
+}

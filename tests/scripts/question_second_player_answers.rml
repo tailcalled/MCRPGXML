@@ -1,0 +1,27 @@
+// A question in a function that locks: whoever calls it meanwhile is shown the open question, may
+// answer it, and is `player` from then on. Asked again within a second, nobody sees it twice.
+// run: 0 alex talk
+// run: 2 bo talk
+// run: 3 bo talk
+// run: 4 bo answer No
+// run: 4 alex answer Yes
+// ticks: 8
+// expect: t=2
+// says: alex: Choose:
+// says: alex:   [Yes]
+// says: alex:   [No]
+// says: bo: Choose:
+// says: bo:   [Yes]
+// says: bo:   [No]
+// says: alex: bo: No
+// says: bo: bo: No
+// says: bo: thanks
+// todo: the current compiler shows a question to one player only
+component question_second_player_answers() {
+    <record/>
+    pub state t: int = 0;
+    pub exclusive fn talk() {
+        choose { "Yes" => t = 1, "No" => t = 2, }
+        player?.tell("thanks");
+    }
+}

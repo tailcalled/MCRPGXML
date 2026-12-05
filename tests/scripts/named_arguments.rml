@@ -1,0 +1,13 @@
+// Arguments are computed in the order they are written, also when that isn't the params' order.
+// run: 0 server go
+// ticks: 0
+// expect: t=2121 r=12
+// todo: arguments are computed in the order of the params
+component named_arguments() {
+    <record/>
+    pub state t: int = 0;
+    pub state r: int = 0;
+    pub fn mark(k: int) -> int { t = t * 10 + k; return k; }
+    pub fn pair(a: int, b: int) -> int { return a * 10 + b; }
+    pub fn go() { r = pair(b: mark(2), a: mark(1)); pair(b: mark(2), a: mark(1)); }
+}

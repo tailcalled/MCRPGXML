@@ -1,0 +1,22 @@
+// `&&`, `||`, `??` and `if` run only the side they need; every `mark` here leaves a digit.
+// run: 0 server go
+// ticks: 0
+// expect: t=1246901 r=7
+// todo: calls with effects on the right of `&&` and `||`, and in `??` and `if`, are left out
+component only_the_side_needed() {
+    <record/>
+    pub state t: int = 0;
+    pub state r: int = 0;
+    pub fn mark(k: int) -> int { t = t * 10 + k; return k; }
+    pub fn go() {
+        if mark(1) == 1 || mark(8) == 8 { r += 1; }
+        if mark(2) == 8 && mark(8) == 8 { r += 100; }
+        r += if mark(4) == 4 { mark(6) } else { mark(8) };
+        let there: int? = 3;
+        let gone: int? = none;
+        let a = there ?? mark(8);
+        let b = gone ?? mark(9);
+        mark(b - 9);
+        mark(a - 2);
+    }
+}

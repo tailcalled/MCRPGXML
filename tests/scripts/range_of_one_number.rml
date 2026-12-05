@@ -1,0 +1,11 @@
+// `3~3` is 3: the game has no draw among one value, and its command fails.
+// run: 0 server go
+// ticks: 0
+// expect: t=3 r=25
+// todo: it is 0, the result of a command that failed
+component range_of_one_number() {
+    <record/>
+    pub state t: int = 0;
+    pub state r: real = 0.0;
+    pub fn go() { t = 3~3; r = 0.25~0.25; }
+}

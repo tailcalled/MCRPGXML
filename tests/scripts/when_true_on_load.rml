@@ -1,0 +1,14 @@
+// A `when` that holds from the start and waits: its call begins in the first tick and goes on.
+// ticks: 8
+// expect: t=12
+// todo: the load function checks the `when`s before it makes the frames' objectives: the call is lost, and an `exclusive` block is busy for ever
+component when_true_on_load() {
+    <record/>
+    pub state t: int = 0;
+    pub state lit: bool = true;
+    exclusive when lit {
+        t = t * 10 + 1;
+        wait 3t;
+        t = t * 10 + 2;
+    }
+}

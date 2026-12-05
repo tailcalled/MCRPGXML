@@ -124,9 +124,7 @@ fn a_handler_extends_a_bridge_by_a_runtime_number_of_blocks() {
         .collect();
     assert_eq!(s.blocks, want);
     assert!(
-        s.storage_lists
-            .get(&("m:box".into(), "q".into()))
-            .is_some_and(Vec::is_empty),
+        s.storage.get("m:box", "q").is_some_and(|q| q.number() == 0),
         "nothing waits"
     );
 }
@@ -195,11 +193,7 @@ fn a_write_whose_chunk_isnt_loaded_waits_and_keeps_its_order() {
     s.call("m:m/go", None);
     s.call("m:m/cap", None);
     assert!(s.blocks.is_empty());
-    let queue = |s: &Sim| {
-        s.storage_lists
-            .get(&("m:box".into(), "q".into()))
-            .map_or(0, Vec::len)
-    };
+    let queue = |s: &Sim| s.storage.get("m:box", "q").map_or(0, |q| q.number());
     assert_eq!(queue(&s), 4, "three planks and the cap wait");
     s.run_ticks(45);
     assert!(s.blocks.is_empty(), "still not loaded");

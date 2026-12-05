@@ -1,0 +1,30 @@
+// Three calls at once, by two players and the server, each with its own locals over waits and a
+// `wait until`; one of the players leaves.
+// run: 0 alex go
+// run: 1 bo go
+// run: 2 server go
+// run: 4 bo leave
+// run: 6 server open
+// ticks: 12
+// expect: t=123123 calls=3
+// says: alex: 1 waits
+// says: bo: 1 waits
+// says: alex: 1 is done
+component locals_live_across_waits() {
+    <record/>
+    pub state t: int = 0;
+    pub state calls: int = 0;
+    pub state opened: bool = false;
+    pub fn open() { opened = true; }
+    pub concurrent fn go() {
+        calls += 1;
+        let mine = calls;
+        if mine == 1 { party.say("{mine} waits"); }
+        wait 2t;
+        t = t * 10 + mine;
+        wait until opened;
+        wait if mine == 1 { 1t } else if mine == 2 { 2t } else { 3t };
+        t = t * 10 + mine;
+        if mine < 3 { player?.tell("{mine} is done"); }
+    }
+}
