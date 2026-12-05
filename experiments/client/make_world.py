@@ -971,15 +971,19 @@ def pose(ride, where, along=(0, 0), friction=1.0, drag=1.0, gravity=0.08):
     return f'function xp:ride/pose {{r:"{ride}",' + ",".join(f"{k}:{round(v * POSE[k])}" for k, v in values.items()) + "}"
 
 
-def mob(kind, tags, scale, seen=False):
-    """The NBT of a mob without a will of its own that carries, stops or shoves people."""
-    parts = [f'id:"minecraft:{kind}"', f"Tags:[{','.join(map(text, tags))}]", "Silent:1b,Invulnerable:1b,PersistenceRequired:1b,NoAI:1b"]
+def mob(kind, tags, scale, seen=False, team="xp_solid", extra=()):
+    """The NBT of a mob without a will of its own that carries, stops or shoves people.
+
+    team: whom it may shove (station 11). Nobody in "xp_solid"; in a passenger's team, only that
+    passenger; with no team, everybody whose team allows it.
+    """
+    parts = [f'id:"minecraft:{kind}"', f"Tags:[{','.join(map(text, tags))}]", "Silent:1b,Invulnerable:1b,PersistenceRequired:1b,NoAI:1b", *extra]
     if kind == "happy_ghast":
         parts.append("still_timeout:1000000000")  # it is solid for everybody only while it "keeps still"
     if not seen:
         parts.append('active_effects:[{id:"minecraft:invisibility",duration:-1,amplifier:0,show_particles:0b}]')
-    if kind != "camel":
-        parts.append('Team:"xp_solid"')
+    if team:
+        parts.append(f'Team:"{team}"')
     return "{" + ",".join([*parts, 'DeathLootTable:"minecraft:empty"', f'attributes:[{{id:"minecraft:scale",base:{num(scale)}d}}]']) + "}"
 
 
@@ -1210,7 +1214,7 @@ def shoves(ride):
     for s in range(1, SLOTS + 1):
         # The rule is called "pushOtherTeams", but what it means is: members push only members.
         fn("setup/teams", f"team add xp_{ride}_{s}", f"team modify xp_{ride}_{s} collisionRule pushOtherTeams", f"team modify xp_{ride}_{s} friendlyFire false", f"team modify xp_{ride}_{s} seeFriendlyInvisibles false")
-        camel = mob("camel", [f"xp{ride}_solid", f"xp{ride}_camel", f"xp{ride}_camel{s}"], CAMEL)
+        camel = mob("camel", [f"xp{ride}_solid", f"xp{ride}_camel", f"xp{ride}_camel{s}"], CAMEL, team=None)
         fn(
             f"s{ride}/begin_{s}",
             f"scoreboard players set @s xp_slot {s}",
@@ -1421,30 +1425,45 @@ def station9(x0):
         ("D", 49, ["pushed by", "hidden blasts"]),
         ("E", 58, ["you ride,", "but you can", "walk about"]),
     ):
-        ride, x = f"9{letter.lower()}", x0 + left
-        rise = {"C": -4, "E": 4}.get(letter, 0)
-        here = (x, G, -3)
-        if letter in "CE":
-            there = plus(here, BEND_BY[0], rise, BEND_BY[1])
-            fx, fy, fz = there
-            dock, over_there = (fx + 3, fz - 2, fx + 7, fz + 4), (fx + 4, fz - 1)
+        ride, places = ferry_site(9, letter, x0 + left, {"C": -4, "E": 4}.get(letter, 0), notes)
+        if letter in "ABC":
+            shove_ferry(letter, ride, places, railing="shulker" if letter == "B" else None)
         else:
-            there = plus(here, 0, 0, -AWAY)
-            dock, over_there = (x - 1, -AWAY - 8, x + 5, -AWAY - 4), (x + 4, -AWAY - 4)
-        fn(
-            "setup/build",
-            f"fill {dock[0]} {there[1] - 1} {dock[1]} {dock[2]} {there[1] - 1} {dock[3]} stone",
-            f"fill {dock[0]} {there[1]} {dock[1]} {dock[2]} {there[1]} {dock[3]} grass_block",
-        )
-        desk(x + 4, f"9{letter}_there", [letter, *notes], f"function xp:s{ride}/button", z=1)
-        desk(over_there[0], f"9{letter}_back", [letter, *notes], f"function xp:s{ride}/button", base=there[1], z=over_there[1])
-        desk(x + 2, f"9{letter}R", ["RESET", f"ferry {letter}"], f"function xp:s{ride}/reset", reset=True)
-        {"A": shove_ferry, "B": shove_ferry, "C": shove_ferry, "D": blast_ferry, "E": seat_ferry}[letter](letter, ride, [here, there])
+            {"D": blast_ferry, "E": seat_ferry}[letter](letter, ride, places)
     put_back(9, x0 + 10, x0 + 78, -AWAY - 12, f"{x0 + 24}.5 {G + 1} 3.5")
     return 80
 
 
-def shove_ferry(letter, ride, places):
+def ferry_site(station, letter, x, rise, notes):
+    """The banks, docks and buttons of a ferry whose resting place here has its low corner at (x, G, -3).
+
+    It goes AWAY blocks north, or with a `rise` round the corner BEND. Returns its ride and resting places.
+    """
+    ride = f"{station}{letter.lower()}"
+    here = (x, G, -3)
+    if rise:
+        there = plus(here, BEND_BY[0], rise, BEND_BY[1])
+        fx, fy, fz = there
+        dock, over_there = (fx + 3, fz - 2, fx + 7, fz + 4), (fx + 4, fz - 1)
+    else:
+        there = plus(here, 0, 0, -AWAY)
+        dock, over_there = (x - 1, -AWAY - 8, x + 5, -AWAY - 4), (x + 4, -AWAY - 4)
+    fn(
+        "setup/build",
+        f"fill {dock[0]} {there[1] - 1} {dock[1]} {dock[2]} {there[1] - 1} {dock[3]} stone",
+        f"fill {dock[0]} {there[1]} {dock[1]} {dock[2]} {there[1]} {dock[3]} grass_block",
+    )
+    desk(x + 4, f"{station}{letter}_there", [letter, *notes], f"function xp:s{ride}/button", z=1)
+    desk(over_there[0], f"{station}{letter}_back", [letter, *notes], f"function xp:s{ride}/button", base=there[1], z=over_there[1])
+    desk(x + 2, f"{station}{letter}R", ["RESET", f"ferry {letter}"], f"function xp:s{ride}/reset", reset=True)
+    return ride, [here, there]
+
+
+def shove_ferry(letter, ride, places, station=9, railing=None):
+    """A ferry whose passengers are shoved along by camels that nobody sees (`shoves`).
+
+    railing: the kind of `fence` that goes along, if any.
+    """
     shoves(ride)
     rise = places[1][1] - places[0][1]
     ways, under_way = {}, {}
@@ -1476,21 +1495,21 @@ def shove_ferry(letter, ride, places):
         goes, floor = goes[:1] + goes, [begin, *floor]
         frictions, drags, gravity = frictions[:1] + frictions, drags[:1] + drags, gravity[:1] + gravity
         show, moves = [ghast_floor(ride, begin)], []
-        if letter == "B":
-            show += [fence(ride, plus(begin, dx, 0, dz), block) for dx, dz, block in FENCE]
+        if railing:
+            show += [line for dx, dz, block in FENCE for line in fence(ride, plus(begin, dx, 0, dz), block, railing)]
         for t, p in enumerate(floor):
             before = floor[t - 1] if t else begin
             moves.append((t, pose(ride, p, goes[t] if t < len(goes) else (0, 0), frictions[t], drags[t], gravity[t])))
             moves.append((t, f"tp @e[tag=xp{ride}_floor] {pos(plus(p, 0, -FLOOR_UP, 0))}"))
             moves.append((t, f"function xp:s{ride}/step"))
-            if letter == "B":
+            if railing:
                 by = " ".join("~" + num(a - b) for a, b in zip(p, before))
                 moves.append((t, f"execute as @e[tag=xp{ride}_fence] at @s run tp @s {by}"))
         moves.append((len(goes), f"team join xp_solid @e[tag=xp{ride}_camel]"))  # no more shoves: everybody coasts to a stop
-        note = "a mob that nobody sees shoves you along" + ("; a fence moves with you" if letter == "B" else "")
+        note = "a mob that nobody sees shoves you along" + ("; a fence moves with you" if railing else "")
         ways[to] = {"note": note, "show": show, "moves": moves, "length": len(floor) + 1}
         under_way[to] = lambda t, floor=floor: floor[t]
-    ends = platform(9, letter, places, ways)
+    ends = platform(station, letter, places, ways)
 
     def extra(to, t):
         """What isn't ideal: a push, a jump, getting on and off under way, someone beside the platform."""
@@ -1514,16 +1533,106 @@ def shove_ferry(letter, ride, places):
         check(9, t + late + 60, "A_who_gets_off_is_free", f"positioned {pos(plus(start, 0, 0, 2.2))} if entity @e[tag=xp_test3,team=,tag=!xp{ride}_rider,distance=..0.5]")
         test(9, t + late + 61, "kill @e[tag=xp_test3]")
 
-    test_ride(9, letter, ends, places, ("there", "back"), under_way, 0.2, extra if letter == "A" else None)
+    def rails(to, t):
+        """The fence's mobs are there, one per piece in each passenger's team, and go along."""
+        n = len(FENCE)
+        check_count(station, t + 5, f"{letter}_{to}_rails_count", f"@e[tag=xp{ride}_rail]", n * SLOTS)
+        for s in (1, SLOTS):
+            check_count(station, t + 5, f"{letter}_{to}_rails_slot{s}", f"@e[tag=xp{ride}_rail,team=xp_{ride}_{s}]", n)
+        # The piece on the right, its solid cube half a block up, half way (within a tick's way, as mobs that
+        # ride are put in place after the functions have run).
+        for part in (2, 3):
+            tick = (ends[to] - MOVE) * part // 4
+            where = plus(under_way[to](tick), 2, 0.5, 0)
+            check(station, t + tick, f"{letter}_{to}_rail_goes_{part}", near(where, f"xp{ride}_rail,team=xp_{ride}_1", 0.12))
+
+    if station == 9:
+        test_ride(9, letter, ends, places, ("there", "back"), under_way, 0.2, extra if letter == "A" else None)
+    else:
+        test_ride(station, letter, ends, places, ("there", "back"), under_way, 0.2, rails)
 
 
 FENCE = [(side * 2, along, "oak_fence[north=true,south=true]") for side in (-1, 1) for along in (-1, 0, 1)]
 FENCE += [(along, side * 2, "oak_fence[east=true,west=true]") for side in (-1, 1) for along in (-1, 0, 1)]
+RAIL_GHAST = 0.25  # the scale at which a happy ghast is a cube of 1 block, as a shulker is
 
 
-def fence(ride, where, block):
-    """Summon a piece of a fence: an invisible shulker, half a block up, so that nobody jumps over it."""
-    return carry(ride, "fence", plus(where, 0, 0.5, 0), [mob("shulker", [f"xp{ride}_solid"], 1), riding(ride, block, (-0.5, -0.5, -0.5))])
+def fence(ride, where, block, kind):
+    """Commands that summon a piece of a fence. `where` is the middle of the floor's top under it.
+
+    Its solid part is a cube of 1 block, half a block up, so that nobody jumps over it.
+      shulker: an invisible shulker that shoves nobody (9B: it is in "xp_solid", whose rule is "never").
+      ghasts: an invisible happy ghast for each passenger slot, in that slot's team, so that it shoves
+        that passenger out of itself and nobody else (11A). They ride a carrier, as the shulker does.
+      loose: the same ghasts, and the fence's look, by themselves; each is teleported along (11B).
+      shulkers: like `ghasts`, with shulkers (11C).
+    """
+    low = plus(where, 0, 0.5, 0)  # the middle of the bottom of the solid cube
+    if kind == "shulker":
+        return [carry(ride, "fence", low, [mob("shulker", [f"xp{ride}_solid"], 1), riding(ride, block, (-0.5, -0.5, -0.5))])]
+    species, scale = ("shulker", 1) if kind == "shulkers" else ("happy_ghast", RAIL_GHAST)
+    tags = [f"xp{ride}_solid", f"xp{ride}_rail", *([f"xp{ride}_fence"] if kind == "loose" else [])]
+    mobs = [mob(species, tags, scale, team=f"xp_{ride}_{s}", extra=["NoGravity:1b"]) for s in range(1, SLOTS + 1)]
+    if kind == "loose":
+        look = display(block, [f"xp{ride}", f"xp{ride}_fence"], (-0.5, 0, -0.5), "teleport_duration:1,brightness:{sky:15,block:0},")
+        return [*(f"summon {species} {pos(low)} {m}" for m in mobs), f"summon block_display {pos(where)} {{{look}}}"]
+    # A happy ghast sits an eighth of its height over what it rides; a shulker right on it.
+    up = 0.5 * scale if species == "happy_ghast" else 0
+    carrier = plus(low, 0, -up, 0)
+    return [carry(ride, "fence", carrier, [*mobs, riding(ride, block, (-0.5, where[1] - carrier[1], -0.5))])]
+
+
+# ---- Station 11: a fence that shoves --------------------------------------------------------------------------
+#
+# 9B's fence could be walked through: a solid thing that moves into someone doesn't push them, and once inside it
+# they can walk about in it freely. Mobs shove who overlaps with them (each of them adds 0.05 blocks a tick, away
+# from its middle), but only whom the teams' collision rules allow. 9B's shulkers were in "xp_solid" (rule
+# "never"), and a passenger's team lets only its own members shove them (the camel), so nothing could. Here every
+# piece of the fence has one mob in each passenger slot's team. A happy ghast is solid for everybody while it
+# "keeps still" (a timer, which the summon sets far ahead), whether it moves or not.
+
+
+def station11(x0):
+    board(
+        x0,
+        "11. A fence that shoves",
+        [
+            (
+                "DO",
+                [
+                    "Three ferries like 9B: shoved along, with a fence round the planks. Step on, press the button on the post. "
+                    "While it goes, walk into the fence: at the front, the back and the sides, and sprint into it. Stand at "
+                    "the edge, leaning on it. Jump against it. Then try 9B again to compare.",
+                ],
+            ),
+            (
+                "WATCH FOR",
+                [
+                    "- Can you get through, or into it? If you get into it, does it push you back on board?",
+                    "- Does it shake you, or your view, when you lean on it?",
+                    "- A against B: does the fence lag behind the planks in B, or shove you about?",
+                    "- C against A: is there any difference?",
+                ],
+            ),
+            (
+                "HOW",
+                [
+                    "The fence you see is a picture. What stops you: A, invisible happy ghasts of the size of a block, which ride "
+                    "with the planks. B: the same ghasts, teleported along every tick by themselves. C: invisible shulkers, which "
+                    "ride as in A. In all three they shove whoever is in them, as mobs do, unlike 9B's.",
+                ],
+            ),
+        ],
+    )
+    for letter, left, notes, railing in (
+        ("A", 13, ["fence of happy", "ghasts that ride"], "ghasts"),
+        ("B", 22, ["fence of happy", "ghasts, each", "teleported"], "loose"),
+        ("C", 31, ["fence of", "shulkers that", "shove"], "shulkers"),
+    ):
+        ride, places = ferry_site(11, letter, x0 + left, 0, notes)
+        shove_ferry(letter, ride, places, station=11, railing=railing)
+    put_back(11, x0 + 10, x0 + 38, -AWAY - 12, f"{x0 + 24}.5 {G + 1} 3.5")
+    return 40
 
 
 # Passengers who are pushed by blasts. An explosion pushes everyone in its range away from its middle,
@@ -1932,7 +2041,7 @@ def main():
                 [
                     "Stations in a row, to the right. Each has a board like this one, and buttons with signs on them. "
                     "Right-click a button to start. The red one clears up.",
-                    "New: platforms that carry people, 9 and 10, right here. After them 1 to 5, which you have judged already.",
+                    "New: 11, a fence that shoves, right here. Then the platforms 9 and 10, and 1 to 5, which you have judged already.",
                 ],
             ),
             (
@@ -1955,10 +2064,10 @@ def main():
     blast_functions()
     seat_functions()
     x, starts = 3, {}
-    for station in (station9, station10, station1, station2, station3, station4, station5):
+    for station in (station11, station9, station10, station1, station2, station3, station4, station5):
         starts[station] = x
         x += station(x)
-    setup(x + 2, (starts[station1], starts[station3] - 1), (starts[station9], starts[station10] - 1), port)
+    setup(x + 2, (starts[station1], starts[station3] - 1), (starts[station11], starts[station10] - 1), port)
     tests()
 
     pack = out / "datapacks" / "xp"

@@ -12,7 +12,8 @@
 | cabin lift (gone) | As poor as a teleport can be expected to be. Not worth a feature; a map can script it. Wanted: a lift that really moves |
 | 6 lifts that move (gone) | All rejected: floaty (levitation), claustrophobic (gravity and a ceiling), falls through (shulkers), loud and choppy (pistons) |
 | 7 and 8 ferries, ghasts (gone) | Being pushed along on a ghast: **acceptable**, though the view bobs. Seats: very smooth. Ghasts by themselves: no |
-| 9 ferries, 10 going up | *new, not tried yet* |
+| 9 ferries, 10 going up | Riding and walking (9E) works; the others have flaws. See "Results of the second round" |
+| 11 a fence that shoves | *new, not tried yet* |
 
 A server can tell that a block or an entity is where it should be. It can't tell whether a moving
 picture is smooth, or whether you notice being moved. This world is for looking at that in a real
@@ -25,7 +26,7 @@ experiments/client/check.sh     # for us: pushes every button on a scratch serve
 ```
 
 The world is made anew every time and nothing done in it is kept. Each station has a board that says
-what to do and what to watch for. The new stations, 9 and 10, come first: eight variants, about ten minutes. The server runs in `out/experiments/server`, so the play world in
+what to do and what to watch for. The new station, 11, comes first: three variants, about five minutes. The server runs in `out/experiments/server`, so the play world in
 `server/` isn't touched, but it uses the same port: stop a play session first.
 
 | File | What it is |
@@ -191,6 +192,51 @@ game hears of your own teleport first either way. C: does it still float like th
 better, now that the air slows you down twice as fast?
 
 **What depends on it.** Whether a lift can have people who stand on it, or must be ridden as in 9E.
+
+**Result:**
+
+| | Result |
+|---|---|
+| A | |
+| B | |
+| C | |
+
+## 11. A fence that shoves
+
+Three ferries like 9B: a platform of 3x3 planks, shoved along 16 blocks by a mob nobody sees, with a fence
+round it that goes along. In 9B you could walk right through the fence.
+
+| | the fence's solid part | how it goes along |
+|---|---|---|
+| A | invisible happy ghasts, a block in size | they ride a carrier, as 9B's shulkers did |
+| B | the same | each is teleported along every tick, by itself |
+| C | invisible shulkers, as in 9B | they ride a carrier |
+
+**Why 9B let you through, and what is new.** Two things in the game's code (26.3, read in the client jar):
+- A solid thing that moves into you doesn't push you. Once you are inside it, you walk about in it freely.
+- Mobs shove who overlaps with them: your own game adds 0.05 blocks a tick to your speed, away from the mob's
+  middle. But only if the teams' collision rules allow it. 9B's shulkers were in a team whose rule is "never",
+  and a passenger's team lets only its own members shove them (that is how the camel shoves only you). So in 9B
+  nothing could push you back out, whatever the mob.
+
+So here each piece of the fence has a mob in every passenger's team (4 of them; most of the time only yours
+matters). It is solid, and if you get into it after all, it shoves you back out. A happy ghast is solid for
+everyone while it "keeps still" (a timer that the station sets far ahead, moved or not), and always for
+someone whose feet are above its top. The shulkers of C are there to check the reading: `Shulker.push` is
+empty, but that only matters when a shulker is the one pushed; shoving you goes through your own `push`.
+So C should feel like A. If it doesn't, the reading is wrong somewhere.
+
+**What to try.** Ride and walk into the fence at the front (the way it goes), the back and the sides; sprint into
+it; stand at the edge and lean on it; jump against it. Then ride 9B again to compare.
+
+**What we want to know.**
+- Can you get through, or into it? If you get into it, does it push you back on board?
+- Does leaning on it shake you, or your view?
+- B against A: does the fence lag behind the planks, or shove you about?
+- C against A: any difference?
+
+**What depends on it.** Whether flat rides with freely standing players (ferries, rafts, an airship that flies
+level) can have railings that hold, or must be ridden as in 9E.
 
 **Result:**
 
