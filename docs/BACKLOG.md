@@ -140,6 +140,14 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
+- **The policy lint predates re-entry** (found writing docs/reference.md, 2026-12-05): `src/check/policy.rs` ties a policy to
+  waiting only, while the script compiler gives `exclusive`/`queued`/`restarting` a meaning on a function that never waits but
+  comes back to itself (`flow::policy`, script-ir "Decisions"). So `component c() -> Prop { <lever on:use={go}/> fn go() { rec(3); }
+  exclusive fn rec(k: int) { if k > 0 { rec(k - 1); } } }` warns "`exclusive` changes nothing here: `fn rec` never waits", yet it
+  builds a wrapper that ignores the inner call. And such a function without a policy is accepted silently (it runs `concurrent`),
+  where the decision says calls that can overlap must say what happens. Make the checker use the call graph's re-entry
+  (recursion, through a `when` or an `emit`) for both: require a policy there, and don't warn on one. The reference states today's
+  behaviour (no policy needed for re-entry without waits) until then.
 - **A bare component name as markup** (`road.thing={road_lamp}` for `{<road_lamp/>}`): shelved (user, 2026-12-05). The user would
   rather a component name be a value of its own, like an `ItemKind`, than a shorthand; that is a bigger addition, not needed yet.
 - **A comment can reroll random draws** (2026-12-04, noticed in `std/roads.rml`): a random expression's bag is keyed by where it stands
