@@ -53,7 +53,7 @@ fn width_at(s: &shape::Shaped, c: (i32, i32)) -> f32 {
 /// Where a player's feet are on a road column, in half blocks.
 fn feet(s: &shape::Shaped, i: usize) -> i32 {
     if s.deck.v[i] != NO_WATER {
-        2 * s.deck.v[i]
+        2 * s.deck.v[i] + i32::from(s.slab.v[i])
     } else {
         2 * s.surface.v[i] + i32::from(s.slab.v[i])
     }

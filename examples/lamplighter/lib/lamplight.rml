@@ -466,8 +466,16 @@ component wisps_way(every: int = 7) {
     }
 }
 
-// A will-o'-wisp: a cold light hanging in the air over a tussock of moss and mud.
-component wisp() -> Prop {
+// A will-o'-wisp: cold flames flickering in the air over a tussock of moss and mud, with nothing that burns.
+component wisp() {
+    <marker at="flame" tick={10t} on:tick={flicker}/>
+
+    // (A flame lives for a second or so, so there are always a few.)
+    fn flicker(flame: ref Entity) {
+        particles(flame, "soul_fire_flame", count: 5, spread: 0.12);
+        particles(flame, "glow", count: 2, spread: 0.3);
+    }
+
     fn build(box: Box) {
         for x in -1..2 {
             for z in -1..2 {
@@ -476,7 +484,9 @@ component wisp() -> Prop {
                 }
             }
         }
-        box.set(0, 2 | 3, 0, "soul_lantern[hanging=false]");
+        // (An invisible light, below the marker: an entity's own two blocks are kept empty.)
+        box.set(0, 2, 0, "light[level=12]");
+        box.mark("flame", 0, 3, 0);
     }
 }
 

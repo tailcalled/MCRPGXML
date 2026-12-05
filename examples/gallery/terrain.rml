@@ -168,14 +168,15 @@ component edge_sea() {
 // ===================== Boardwalks =====================
 
 // Look for: the marsh under the road and right up to it, a lamp on a post beside the boards every few
-// blocks, steps up out of the water on both sides, and a narrow plank walk to a hut on stilts. The
-// boards are patched, and some are missing. Wade to the barrel on its islet: no dry way goes there.
+// blocks, pairs of piles, and a narrow plank walk to a hut on stilts. The boardwalk is old: a few boards
+// replaced, a few missing at its edges, some railing left. It is level, and one climbs onto it from the
+// water anywhere. Wade to the barrel on its islet: no dry way goes there.
 component marsh_boardwalk() {
     <marsh wet={0.85}>
         <exhibit title="A boardwalk" file="terrain.rml" length={60} biome="swamp" roughness={0.1}
-                 shows="The same road as on land, on piles where there is water. The boards are patched, some have sunk, lamps stand beside them and steps lead up out of the water."
-                 todo="Take the plank walk to the hut on stilts. Fall in, if you like: you can climb out."
-                 road={<boardwalk worn={0.6} patches={["dark_oak_planks"]}/>}
+                 shows="The same road as on land, a deck of slabs where there is water. It is old: a few boards replaced, some missing at its edges, a little railing left."
+                 todo="Take the plank walk to the hut on stilts. Fall in, if you like: you can climb out anywhere."
+                 road={<boardwalk worn={0.6} patch="spruce_planks"/>}
                  road.thing={<lamppost/>} road.every={14} road.side="alternate">
             <islet side="left"><barrel/></islet>
             <area side="right" length={8} road.width={1} road.thing={none}>

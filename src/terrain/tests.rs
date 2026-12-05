@@ -2165,6 +2165,7 @@ fn level_on_slope_sized(
         &mut occ,
         std::slice::from_ref(&site),
         seed,
+        &|_| false,
     );
     (before, h, sg[&site.path], site)
 }

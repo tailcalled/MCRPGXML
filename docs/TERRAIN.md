@@ -598,10 +598,16 @@ the ice seen in the play-test may have had another cause; the margin rules it ou
 
 **Marshes** (`shape::wetland`, 2026-12-04) are water a block deep over `wet` of their area, whatever the seed: the noise's
 heights over the playable part are sorted and the water's edge is put at that share (v1 to v8 had a fixed level,
-and were a third wet at best, with dry meadow round the road). What is above it is hummocks, up to two blocks over the water, with ragged edges, more of them in some stretches
+and were a third wet at best, with dry meadow round the road). What is above it is hummocks of a dozen blocks or two, up to two blocks over the water, more of them in some stretches
 than in others. An eighth of the water is a block deeper, in pools away from a deck.
 
+What grows and lies in it comes in groups, with open water between (`paint::marsh_water`; user, 2026-12-04: single lily pads, roots and stumps everywhere made
+it messy): rafts of lily pads, reeds along parts of the shore, and here and there a drowned grove (snags, stumps, a fallen trunk). The bed is mud,
+hardly ever clay: patches of two colours show through a block of water as a pattern.
+
 - A road keeps a dry line through it, as anywhere. A **deck** (docs/LAYOUT.md, "Decks") doesn't: there the marsh is wettest, with few hummocks within a few blocks.
+- What stands on **stilts** has open water round it too. Another **building** stands on a hummock of its own: the water comes up to its walls
+  in some places and the land goes on for some blocks in others (`level_sites`).
 - A **hill** in a marsh (std's `islet`) rises from the water, its `rise` above it, with at least 4 blocks of open water all round its foot.
   A **lake** in one is a deeper pool at the marsh's level, without a rim.
 - **Nobody gets stuck** (`shape::free_the_stuck`): spots from which a player couldn't climb back to the road, stepping up a block at most,

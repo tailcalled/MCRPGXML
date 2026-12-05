@@ -135,9 +135,15 @@ impl<'a> Expander<'a> {
         Some(match name {
             "Spot.kind" => kind_value(c.kind),
             "Spot.out" => Value::Int(c.out),
+            "Spot.side" => Value::Enum {
+                ty: "Side".into(),
+                variant: ["left", "center", "right"][(c.side + 1) as usize].into(),
+            },
+            "Spot.edge" => Value::Bool(c.edge),
             "Spot.half" => Value::Bool(c.half),
             "Spot.bridge" => Value::Bool(c.bridge),
             "Spot.deck" => Value::Bool(c.deck),
+            "Spot.water" => Value::Bool(c.water),
             "Spot.under" => Value::Bool(c.under),
             "Spot.clear" => Value::Int(c.clear),
             "Spot.distance" => Value::Int(c.distance),

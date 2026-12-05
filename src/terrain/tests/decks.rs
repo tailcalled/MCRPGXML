@@ -2,7 +2,7 @@
 //! stands in the water and whether a player gets everywhere and back, walked on the blocks of the finished
 //! map ([`player`]). Positions come from the terrain and the build's report.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::player::{Place, Player};
 use super::*;
@@ -139,16 +139,127 @@ fn nobody_is_stuck(o: &Out, w: &crate::world::World, p: &Player, start: Place, w
     assert!(wet > 200, "{what}: only {wet} places in water reached");
 }
 
-/// The road from end to end over its own columns, jumping a block at most.
-fn walks_to_the_end(s: &Shaped, p: &Player, what: &str) {
-    let on_road = |f: &Place| s.road.get(f.0, f.2) == Some(1);
-    let start = s.route[0];
+/// The road can be walked from end to end over its own columns without a jump or a step down: there is a way on
+/// which no block is more than half a block higher or lower than the last. On a deck that goes for every two blocks
+/// beside each other, missing boards apart, and it is level but for the half blocks by which it climbs to the land. Gives how many of its
+/// columns have no board.
+fn walks_to_the_end(s: &Shaped, w: &crate::world::World, p: &Player, what: &str) -> usize {
+    let on = |x: i32, z: i32| s.road.get(x, z) == Some(1);
+    let bare = |x: i32, z: i32| {
+        let y = s.deck.at(x, z) + i32::from(s.slab.at(x, z));
+        s.on_posts.get(x, z) == Some(true) && id(w, x, y, z) == "air"
+    };
+    let feet = |x: i32, z: i32| {
+        let i = s.surface.idx(x, z).unwrap();
+        let half = if s.on_posts.v[i] {
+            2 * s.deck.v[i] + 2 + i32::from(s.slab.v[i])
+        } else {
+            2 * s.surface.v[i].max(s.deck.v[i]) + 2 + i32::from(s.slab.v[i])
+        };
+        p.top(x, z, half, half)
+    };
+    let (mut gaps, mut level, mut decks) = (0, 0, 0);
+    let mut start = BTreeSet::new();
+    let mut smooth = BTreeSet::new();
+    for i in (0..s.road.v.len()).filter(|&i| s.road.v[i] == 1) {
+        let (x, z) = s.road.xz(i);
+        if bare(x, z) {
+            gaps += 1;
+            continue;
+        }
+        let Some(f) = feet(x, z) else {
+            // (Something stands on the road.)
+            let y = s.deck.v[i];
+            assert!(
+                !s.on_posts.v[i],
+                "{what}: no way over the deck at ({x}, {z}) y {y} half {}: {:?}",
+                s.slab.v[i],
+                (y - 1..=y + 4).map(|y| id(w, x, y, z)).collect::<Vec<_>>()
+            );
+            continue;
+        };
+        if (x, z) == (s.route[0].0, s.route[0].1) {
+            start.insert((x, z));
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let q = (x + dx, z + dz);
+            if !on(q.0, q.1) || bare(q.0, q.1) {
+                continue;
+            }
+            let Some(g) = feet(q.0, q.1) else { continue };
+            if (f - g).abs() <= 1 {
+                smooth.insert((x, z, q.0, q.1));
+            }
+            // (On land, rows at two heights may meet on the inside of a bend.)
+            let land = !s.on_posts.v[i] && s.on_posts.get(q.0, q.1) != Some(true);
+            assert!(
+                land || (f - g).abs() <= 1,
+                "{what}: a step of {} at ({x}, {z}), deck {} {:?}, half {} {:?}",
+                g - f,
+                s.on_posts.v[i],
+                s.on_posts.get(q.0, q.1),
+                f - 2 * SEA,
+                s.route
+                    .iter()
+                    .position(|r| (r.0, r.1) == (x, z))
+                    .map(|k| &s.route[k - 6..k + 6]),
+            );
+        }
+        if s.on_posts.v[i] {
+            decks += 1;
+            level += i32::from(s.slab.v[i]);
+        }
+    }
+    assert!(level * 10 >= decks * 8, "{what}: {level} of {decks} level");
+    // Right through to the end.
+    let mut todo: Vec<(i32, i32)> = start.iter().copied().collect();
+    while let Some((x, z)) = todo.pop() {
+        for q in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            if smooth.contains(&(x, z, q.0, q.1)) && start.insert(q) {
+                todo.push(q);
+            }
+        }
+    }
     let end = s.route[s.route.len() - 1];
-    let from = p.lowest(start.0, start.1).expect("a start");
-    // (Walls off what isn't the road by only going on from road to road.)
-    let reached = p.far_within(&[from], &on_road);
-    let last = p.lowest(end.0, end.1).expect("an end");
-    assert!(reached.contains(&last), "{what}: the road stops somewhere");
+    assert!(
+        start.contains(&(end.0, end.1)),
+        "{what}: the road stops somewhere"
+    );
+    gaps
+}
+
+/// Whoever is in the water beside a deck gets onto it there, with nothing to help them: from every place in the water
+/// next to a board in one move, unless something is in the way (a pile, what stands there).
+fn up_anywhere(s: &Shaped, w: &crate::world::World, p: &Player, what: &str) {
+    let (mut up, mut all) = (0, 0);
+    for (x, y, z) in decks(s) {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (a, b) = (x + dx, z + dz);
+            let Some(water) = s.water.get(a, b).filter(|&w| w != NO_WATER && w == y) else {
+                continue;
+            };
+            if s.deck.at(a, b) != NO_WATER {
+                continue;
+            }
+            all += 1;
+            let there = p.top(a, b, 2 * water, 2 * water).map(|f| (a, f, b));
+            let deck = p.top(x, z, 2 * y + 3, 2 * y + 3).map(|f| (x, f, z));
+            if let (Some(from), Some(to)) = (there, deck) {
+                let on = |q: &Place| *q == to;
+                assert!(
+                    p.far_within(&[from], &on).contains(&to),
+                    "{what}: not up from {from:?} to {to:?}: {:?} {:?}",
+                    (y - 1..=y + 4).map(|y| id(w, a, y, b)).collect::<Vec<_>>(),
+                    (y - 1..=y + 4).map(|y| id(w, x, y, z)).collect::<Vec<_>>()
+                );
+                up += 1;
+            }
+        }
+    }
+    assert!(
+        all > 40 && up * 10 >= all * 6,
+        "{what}: up from {up} of {all}"
+    );
 }
 
 #[test]
@@ -171,19 +282,22 @@ fn a_deck_crosses_the_water_at_every_width() {
         for k in ["Marsh", "Lake", "Sea"] {
             assert!(kinds.contains(k), "{what}: no deck over the {k}: {kinds:?}");
         }
-        // It never touches the water, and is a block above it but where it ramps up to a shore.
+        // It is half a block above the water but where it ramps up to a shore.
         let (mut over, mut just) = (0, 0);
         for &(x, y, z) in &ds {
             let water = s.water.get(x, z).unwrap();
             if water == NO_WATER {
                 continue;
             }
-            assert!(y > water, "{what}: the deck is in the water at ({x}, {z})");
+            assert!(y >= water, "{what}: the deck is in the water at ({x}, {z})");
             over += 1;
-            just += i32::from(y == water + 1);
-            assert_eq!(id(&m.world, x, y, z), "oak_planks", "{what}: at ({x}, {z})");
+            // Its boards are slabs on the water's surface.
+            just += i32::from(y == water && id(&m.world, x, y + 1, z) == "oak_slab");
         }
-        assert!(just * 10 >= over * 9, "{what}: {just} of {over} a block up");
+        assert!(
+            just * 10 >= over * 9,
+            "{what}: {just} of {over} half a block up"
+        );
         // It is ground where it starts and ends, and between areas.
         for k in (0..s.route.len())
             .filter(|&k| !s.areas.iter().any(|a| (a.along.0..=a.along.1).contains(&k)))
@@ -196,9 +310,11 @@ fn a_deck_crosses_the_water_at_every_width() {
         no_way_out(&o);
         super::widths::walks_without_a_jump(&o, &what);
         let p = player(s, &m.world, &|_| true);
-        walks_to_the_end(s, &p, &what);
+        let gaps = walks_to_the_end(s, &m.world, &p, &what);
+        assert_eq!(gaps, 0, "{what}: a new one has all its boards");
         let start = p.lowest(s.route[0].0, s.route[0].1).unwrap();
         nobody_is_stuck(&o, &m.world, &p, start, &what);
+        up_anywhere(s, &m.world, &p, &what);
         // The lamps stand at the deck's level beside it, on posts down to the bed.
         let lamps: Vec<BlockPos> = late(&m, "lamppost");
         let beside = |l: &BlockPos| {
@@ -239,9 +355,8 @@ fn a_worn_deck_with_lamps_is_the_same_deck_and_can_be_walked() {
         let (o, lit) = both(&source(3, "1.0", 8), seed);
         let (_, dark) = both(&source(3, "1.0", 100_000), seed);
         let s = o.terrain.shaped();
-        let mut kinds: BTreeMap<String, i32> = BTreeMap::new();
         for (x, y, z) in decks(s) {
-            for dy in -1..=0 {
+            for dy in 0..=1 {
                 let a = id(&lit.world, x, y + dy, z);
                 assert_eq!(
                     a,
@@ -249,15 +364,16 @@ fn a_worn_deck_with_lamps_is_the_same_deck_and_can_be_walked() {
                     "at ({x}, {}, {z})",
                     y + dy
                 );
-                *kinds.entry(a).or_default() += 1;
             }
-        }
-        for k in ["oak_planks", "oak_slab", "air"] {
-            assert!(kinds.contains_key(k), "{kinds:?}");
         }
         let what = format!("worn, seed {seed}");
         let p = player(s, &lit.world, &|_| true);
-        walks_to_the_end(s, &p, &what);
+        let gaps = walks_to_the_end(s, &lit.world, &p, &what);
+        let all = decks(s).len();
+        assert!(
+            (3..all / 20).contains(&gaps),
+            "{what}: {gaps} boards missing of {all}"
+        );
         let start = p.lowest(s.route[0].0, s.route[0].1).unwrap();
         nobody_is_stuck(&o, &lit.world, &p, start, &what);
     }
@@ -422,14 +538,10 @@ fn the_mirefen_can_be_played() {
         }
         // The wisps, from the boardwalk on: each shows from the last.
         let lights: Vec<BlockPos> = late(&m, "wisp");
+        // (The flames, over their light.)
         let lights: Vec<BlockPos> = lights
             .into_iter()
-            .filter_map(|l| {
-                let at = |y: i32| BlockPos::new(l.x, y, l.z);
-                (l.y - 4..=l.y + 4)
-                    .map(at)
-                    .find(|q| id(w, q.x, q.y, q.z) == "soul_lantern")
-            })
+            .filter(|l| id(w, l.x, l.y - 1, l.z) == "light")
             .collect();
         assert!(lights.len() >= 4, "{what}: wisps {lights:?}");
         let eye = |f: &Place| (f.0 as f32 + 0.5, f.1 as f32 / 2.0 + 1.62, f.2 as f32 + 0.5);
