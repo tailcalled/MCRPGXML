@@ -281,7 +281,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The source text of `s`.
-    fn src_of(&self, s: Span) -> String {
+    pub(super) fn src_of(&self, s: Span) -> String {
         self.prog
             .sources
             .get(s.file)

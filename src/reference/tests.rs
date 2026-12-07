@@ -90,7 +90,7 @@ fn re_entry(policy: &str) -> i32 {
         &format!(
             "state t: int = 0; state hits: int = 0;
              {policy} fn f(k: int) {{ t = t * 10 + k; hits += 1; t = t * 10 + k; }}
-             when hits == 1 {{ f(2); t = t * 10 + 7; }}
+             concurrent when hits == 1 {{ f(2); t = t * 10 + 7; }}
              pub fn go() {{ f(1); t = t * 10 + 9; }}"
         ),
         0,

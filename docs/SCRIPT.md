@@ -332,7 +332,8 @@ calls were given; a `when` in a `for` member is a block per element; frames tagg
 - `exclusive` and `queued` lock: a frame of one, and every frame it waits for, is tagged
   `<ns>.lock`, and a question asked there is shown again to whoever calls the locking function
   meanwhile (see Choices).
-- The checker wants a policy on whatever can wait, and warns about one on what can't.
+- The checker wants a policy on whatever can wait or comes back to itself (`check::reentry`, the same graph as
+  `flow::link`, per component), and warns about one on what does neither.
 
 **Cost.** With no frames, the tick function tests one score. With `n` frames: `time query`,
 one `execute as @e[type=marker,tag=<ns>.frame,x=..,y=..,z=..,distance=..0.5]` (with a position

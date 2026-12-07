@@ -36,8 +36,10 @@ component quest(title: text, main: bool = false, active: bool = false,
 
     // The active step's `done` holds: that step is done. Checked when what `done` reads
     // changes (after inventory changes, for inventories), and only while the step is active.
+    // `concurrent`: completing a step begins the next, whose `done` may hold already, which
+    // runs this again inside the first run; each step's run goes through.
     for s in parts.children {
-        when s is ref step && s.ready { advance(); }
+        concurrent when s is ref step && s.ready { advance(); }
     }
 
     // Every player gets the quest journal when they first join: once per join, however many
@@ -56,7 +58,9 @@ component quest(title: text, main: bool = false, active: bool = false,
     }
 
     // Completes the active step; nothing if the quest isn't running.
-    pub fn advance() {
+    // `concurrent`: the next step may be done already, and completing it calls this again
+    // while it runs; that call must go through, or the quest would stop at that step.
+    pub concurrent fn advance() {
         if !started || completed { return; }
         for s in parts.children {
             if s is ref step && s.active {
@@ -70,7 +74,8 @@ component quest(title: text, main: bool = false, active: bool = false,
     }
 
     // Completes the quest (steps not done stay so) and gives its rewards.
-    pub fn complete() {
+    // `exclusive`: a quest completes once; a call while it completes is ignored.
+    pub exclusive fn complete() {
         if completed { return; }
         for s in parts.children {
             if s is ref step && s.active { s.stop(); }
@@ -119,7 +124,8 @@ component quest(title: text, main: bool = false, active: bool = false,
     }
 
     // After a step: the next one is active (it may hold already), or the quest is done.
-    fn next_step() {
+    // `concurrent`: when it holds already, completing it calls this again while it runs.
+    concurrent fn next_step() {
         if completed { return; }
         for s in parts.children {
             if s is ref step && !s.completed {
@@ -192,13 +198,15 @@ component step(done: bool = false, children: text) {
     // Its quest completes it when this turns true.
     pub let ready: bool = active && done;
 
-    pub fn begin() { active = true; }
-    pub fn stop() { active = false; }
+    // `concurrent` (these three): setting `active` wakes the quest's `when`, which may begin,
+    // stop or finish another step in the middle; the quest decides which.
+    pub concurrent fn begin() { active = true; }
+    pub concurrent fn stop() { active = false; }
     pub fn forget() {
         active = false;
         completed = false;
     }
-    pub fn finish() {
+    pub concurrent fn finish() {
         active = false;
         completed = true;
         // Not `done`: a step is written inside its quest, so what it emits passes the quest, and

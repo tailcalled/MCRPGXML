@@ -310,8 +310,9 @@ fn main() -> ExitCode {
             };
             let opts = rml::compile::Options { choices, debug };
             let checked = rml::check::check_path(&file);
+            // The checker's warnings too, as `rmlc check` shows them, before the build's own.
+            eprint!("{}", checked.program.render_diagnostics());
             if checked.errors() > 0 {
-                eprint!("{}", checked.program.render_diagnostics());
                 eprintln!(
                     "build: {} error(s); fix them first (`rmlc check`)",
                     checked.errors()

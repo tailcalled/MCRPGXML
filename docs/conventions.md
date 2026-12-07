@@ -48,8 +48,8 @@ my_map/
 - Say what the code is for, never its history.
 
 ### Working
-- `rmlc check map.rml` after every change: names, types, warnings. `rmlc build` prints only its own diagnostics
-  (layout, runtime limits); read both.
+- `rmlc check map.rml` after every change: names, types, warnings. `rmlc build` prints the checker's diagnostics too,
+  then its own (layout, runtime limits).
 - `rmlc explain map.rml --out tree.txt`, then search it, to see the expanded tree and where each value came from.
 - `rmlc render map.rml --out render/` draws `top.png` and `oblique.png` to look at.
 - `rmlc build --debug` adds a debug book for play-testing.
@@ -340,7 +340,8 @@ there (usually the map). Pass a value with the event rather than calling up into
 - **Items are bare names in scripts**: `player.holds(cellar_key)`, not `"cellar_key"`. A ref, param, state or local
   with an item's name (`ref="lantern"`) hides that item in its component: name refs after their role (`ref="ask"`).
 - **`player` after a wait** may have left: `player?.give(x)`. In `pub fn`s, `when` blocks and custom-event handlers too.
-- **Code that waits needs a policy**; a line of dialogue waits. A talk handler is `exclusive`.
+- **Code that waits needs a policy**; a line of dialogue waits. A talk handler is `exclusive`. So does code that comes
+  back to itself while it runs (recursion, a `when` it wakes, an `emit` whose handler calls it); the error shows how.
 - **`wait` durations are known when compiled**: `wait if hard { 8s } else { 15s };`, not `wait n * 1s;`.
 - **Runtime state is `int`, `real`, `bool` or an enum**: a `text` state is dropped; use an enum.
 - **An `id` inside a component** limits it to one placement; use `ref` for things inside reusable components.
@@ -354,7 +355,6 @@ there (usually the map). Pass a value with the event rather than calling up into
   `when` or reactive markup (an error). Watch `party.has(x)` or state instead.
 - **`hurt` is checked every 5 ticks**: several hits between checks are one event; compare `boss.health` against
   thresholds rather than counting hits.
-- **`rmlc build` hides the checker's warnings**: run `rmlc check` too.
 
 ```rml error
 // Wrong: `bell` is a vanilla block, so this component places itself.

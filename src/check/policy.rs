@@ -1,10 +1,13 @@
 //! Concurrency policies (`exclusive`, `queued`, `restarting`, `concurrent` before `fn`, `on` or
-//! `when`; LANGUAGE.md §10): what a call does while another one of the same function runs. Only
-//! code that waits can be started again while it runs, so:
+//! `when`; LANGUAGE.md §10): what a call does while another one of the same function runs. Calls
+//! overlap when the code waits, or when it can come back to itself while it runs (recursion, or
+//! through a `when` or an `emit`; docs/proposals/script-ir.md, "Decisions"), so:
 //!
-//! - one that can wait, by itself or through what it calls, must have a policy (an error names
+//! - code that can wait, by itself or through what it calls, must have a policy (an error names
 //!   the statement that waits and explains the four words);
-//! - on one that never waits it changes nothing: a warning;
+//! - so must code that comes back to itself (the error gives the chain, from
+//!   [`super::reentry`]); one with a result can only be `concurrent` there;
+//! - on code that does neither it changes nothing: a warning;
 //! - `on start` runs once per world, so it needs none, and one on it is a warning too;
 //! - an `exclusive` or `queued` function can't wait for a call of itself (an error).
 //!
@@ -15,62 +18,149 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::reentry::{Reentry, Step, UnitRef};
 use super::types::CompId;
 use super::{Checker, flow};
 use crate::syntax::ast::{self, Member, Policy};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
-/// A function, handler or `when` block: its policy, its body, what it is, and where its name is.
-type Code<'a> = (Option<(Policy, Span)>, &'a ast::Block, String, Span);
+/// A function, handler or `when` block of a component.
+struct Code<'a> {
+    unit: UnitRef,
+    policy: Option<(Policy, Span)>,
+    body: &'a ast::Block,
+    /// `fn rec`, `on opened`, `when`.
+    what: String,
+    /// Where its name is.
+    at: Span,
+    /// A function with a result.
+    result: bool,
+}
 
 impl<'a> Checker<'a> {
     pub(super) fn check_policies(&mut self) {
+        let re = self.reentry();
         for c in self.user_comps() {
             let Some((file, members)) = self.comp_members(c) else {
                 continue;
             };
-            let when = |w: &'a ast::WhenDecl| (w.policy, &w.body, "when".to_string(), w.kw);
+            let when = |unit, w: &'a ast::WhenDecl| Code {
+                unit,
+                policy: w.policy,
+                body: &w.body,
+                what: "when".to_string(),
+                at: w.kw,
+                result: false,
+            };
             let mut all: Vec<Code<'a>> = Vec::new();
-            for m in members {
+            for (i, m) in members.iter().enumerate() {
                 match m {
-                    Member::Fn(f) => {
-                        let what = format!("fn {}", f.name.name);
-                        all.push((f.policy, &f.body, what, f.name.span));
-                    }
-                    Member::On(o) => {
-                        let what = format!("on {}", o.event.name);
-                        all.push((o.policy, &o.body, what, o.event.span));
-                    }
-                    Member::When(w) => all.push(when(w)),
-                    Member::For(fw) => all.extend(fw.whens.iter().map(when)),
+                    Member::Fn(f) => all.push(Code {
+                        unit: UnitRef::Fn(f.name.name.clone()),
+                        policy: f.policy,
+                        body: &f.body,
+                        what: format!("fn {}", f.name.name),
+                        at: f.name.span,
+                        result: f.ret.is_some(),
+                    }),
+                    Member::On(o) => all.push(Code {
+                        unit: UnitRef::Member(i, 0),
+                        policy: o.policy,
+                        body: &o.body,
+                        what: format!("on {}", o.event.name),
+                        at: o.event.span,
+                        result: false,
+                    }),
+                    Member::When(w) => all.push(when(UnitRef::Member(i, 0), w)),
+                    Member::For(fw) => all.extend(
+                        fw.whens
+                            .iter()
+                            .enumerate()
+                            .map(|(k, w)| when(UnitRef::Member(i, k), w)),
+                    ),
                     Member::State(_) | Member::Bubble(_) | Member::Let(_) => {}
                 }
             }
             self.check_self_calls(c, members);
-            for (policy, body, what, at) in all {
-                let wait = self.block_wait(Some(c), file, &body.stmts);
-                let once = what == "on start";
-                match (policy, wait) {
-                    (Some((p, span)), wait) if once || wait.is_none() => {
+            for code in all {
+                let wait = self.block_wait(Some(c), file, &code.body.stmts);
+                let once = code.what == "on start";
+                let back = if once {
+                    None
+                } else {
+                    re.chain(&(c, code.unit.clone()))
+                };
+                let what = code.what.as_str();
+                match (code.policy, &wait, &back) {
+                    (Some((p, span)), _, _) if once || (wait.is_none() && back.is_none()) => {
                         let why = if once {
                             "`on start` runs once per world".to_string()
                         } else {
-                            format!("`{what}` never waits")
+                            format!("`{what}` never waits and never comes back to itself")
                         };
                         self.error(
                             Diagnostic::warning(
                                 span,
                                 format!("`{}` changes nothing here: {why}", p.word()),
                             )
-                            .note("a policy says what a call does while another one runs, which only happens to code that waits (`wait`, `wait until`, a dialogue line, `choose`, or a call of a function that waits); remove it"),
+                            .note("a policy says what a call does while another one runs, which only happens to code that waits (`wait`, `wait until`, a dialogue line, `choose`, or a call of a function that waits) or comes back to itself while it runs (recursion, or through a `when` or an `emit`); remove it"),
                         );
                     }
-                    (None, Some(chain)) if !once => self.needs_policy(&what, at, &chain),
+                    (Some((p, span)), None, Some(steps))
+                        if code.result && p != Policy::Concurrent =>
+                    {
+                        let d = Diagnostic::error(
+                            span,
+                            format!(
+                                "`{what}` comes back to itself while it runs and has a result, so it can only be `concurrent`"
+                            ),
+                        );
+                        let d = with_chain(&re, d, steps).note(format!(
+                            "`{}` would ignore, delay or stop the inner call, which then has no result to give back; `concurrent` runs it with its own variables",
+                            p.word()
+                        ));
+                        self.error(d);
+                    }
+                    (None, Some(chain), _) if !once => self.needs_policy(what, code.at, chain),
+                    (None, None, Some(steps)) => {
+                        self.reenters_without_policy(&re, what, code.at, steps, code.result)
+                    }
                     _ => {}
                 }
             }
         }
+    }
+
+    /// The error for code that comes back to itself without a policy (and never waits).
+    fn reenters_without_policy(
+        &mut self,
+        re: &Reentry<'_>,
+        what: &str,
+        at: Span,
+        steps: &[Step],
+        result: bool,
+    ) {
+        let d = Diagnostic::error(
+            at,
+            format!(
+                "`{what}` can come back to itself while it runs, so its calls can overlap: say what happens then"
+            ),
+        );
+        let mut d = with_chain(re, d, steps);
+        if result {
+            d = d
+                .note(format!(
+                    "`concurrent {what}`: {}",
+                    Policy::Concurrent.explain()
+                ))
+                .note("it has a result, so it can only be `concurrent`: an `exclusive`, `queued` or `restarting` call made while one runs would have no result to give back");
+        } else {
+            for p in Policy::ALL {
+                d = d.note(format!("`{} {what}`: {}", p.word(), p.explain()));
+            }
+        }
+        self.error(d);
     }
 
     /// An `exclusive` or `queued` function that waits for a call of itself (by name, in its own
@@ -151,4 +241,13 @@ impl<'a> Checker<'a> {
         }
         self.error(d);
     }
+}
+
+/// `d` with the chain by which code comes back to itself: a note in words, a label per step.
+fn with_chain(re: &Reentry<'_>, d: Diagnostic, steps: &[Step]) -> Diagnostic {
+    let mut d = d.note(format!("its calls can overlap: {}", re.describe(steps)));
+    for (s, text) in re.labels(steps) {
+        d = d.label(s, text);
+    }
+    d
 }

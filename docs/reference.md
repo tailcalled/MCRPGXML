@@ -24,8 +24,7 @@ Code blocks marked `rml` are complete files that `rmlc check` accepts (a test ru
   writes `<road>`, `<along>` or `<boardwalk>` still imports it.
 - `#id`s (section 5) are visible in the declaring file and in files that import it directly.
 - **Comments**: `// to the end of the line` and `/* block */` (not nested), anywhere between tokens, in markup too.
-- `rmlc check` reports names, types and tags; `rmlc build` also reports layout and runtime problems. Build prints
-  only its own warnings: run both.
+- `rmlc check` reports names, types and tags; `rmlc build` prints the same, then layout and runtime problems.
 
 ## 2. Lexical rules
 
@@ -442,8 +441,12 @@ component cat_spot() {
 ### 11.3 Functions and policies
 - `fn f(a: int, b: ref Prop) -> int { return a; }`. `pub fn` is callable from outside (`#bell.ring()`, `lamp.light()`).
 - A function **can wait** if it contains `wait`, `wait until`, a dialogue line, `choose`, or a call statement of a
-  function that can wait (`fork` and `emit` don't count). Every function, handler and `when` block that can wait
-  **must have a policy** (an error otherwise); the policy says what a new call does while one runs:
+  function that can wait (`fork` and `emit` don't count). A function **comes back to itself** if running it can run
+  it again before it ends: it calls itself (perhaps through other functions), sets state that wakes a `when` which
+  calls it, or emits an event whose handler calls it (`fork` counts here too). Every function, handler and `when`
+  block that can wait or comes back to itself **must have a policy** (an error otherwise, which shows the chain:
+  "`a` calls `b`, which emits `x`, handled by `on x`, which calls `a`"); the policy says what a new call does while
+  one runs:
 
 | Policy | A call while one runs | Use for |
 |---|---|---|
@@ -452,11 +455,13 @@ component cat_spot() {
 | `restarting` | stops the running one at once (with what it waits for) and starts over | timers |
 | `concurrent` | runs alongside, with its own variables | per-player effects, helpers whose callers decide |
 
-- `on start` needs no policy. A policy on code that never waits is a warning.
+- `on start` needs no policy. A policy on code that neither waits nor comes back to itself is a warning.
 - An `exclusive` or `queued` function that waits for a call of itself is an error. A function that waits may call
   itself; each call has its own variables.
-- A function that comes back to itself without waiting (recursion, or through a `when` or `emit`) runs each call with
-  its own variables; one that returns a value can only be `concurrent` there.
+- A function with a result that comes back to itself can only be `concurrent`: an ignored, queued or stopped call
+  would have no result to give back.
+- Whether code comes back to itself is decided per component, not per placement: a store to one lamp's state counts
+  as waking every lamp's `when`.
 
 ### 11.4 `when`
 - `when c { }` runs its block each time `c` turns true, and on the world's first load if `c` holds then. `/reload`
@@ -643,7 +648,8 @@ What an author meets most:
   children packed beside it. A tag or attribute one letter off a known one is an error with "did you mean".
 - "can't go here": a child whose kind its parent doesn't take; the note lists what is allowed.
 - "`x` may be none": an action on an optional (section 4); the notes give `x?`, `x ?? d` and a check.
-- "can wait, so it may be started again while it runs: say what happens then": add a policy (section 11.3).
+- "can wait, so it may be started again while it runs" or "can come back to itself while it runs": add a policy
+  (section 11.3).
 - "an `ItemType` is a bare name, not a string literal": `player.has(bread)`.
 - "is markup to place, so it has no ...": a blueprint used as an instance; put a `ref` on the placed element.
 - "only known at runtime": `T.all`, state or a runtime value where the compiler needs a value now.
