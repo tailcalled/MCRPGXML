@@ -157,6 +157,24 @@ struct Flood {
     count: usize,
 }
 
+impl Flood {
+    /// The way from the start to `end` (a place reached), feet positions from the start.
+    fn way(&self, s: &Shaped, end: (usize, usize)) -> Way {
+        let mut way = Vec::new();
+        let mut at = end;
+        for _ in 0..s.surface.v.len() {
+            let (x, z) = s.surface.xz(at.0);
+            way.push((x, self.stands[at.0][at.1], z));
+            at = self.from[at.0][at.1];
+            if at.0 == usize::MAX {
+                break;
+            }
+        }
+        way.reverse();
+        way
+    }
+}
+
 /// Floods from the lowest place to stand at `start` over every place a player could reach,
 /// not going on from a column where `stop` holds (it is recorded in `stops`; with
 /// `first_only` the flood ends there).
@@ -300,31 +318,21 @@ pub fn escape(
 ) -> (Option<Way>, usize) {
     let s = t.shaped();
     let f = flood(s, world, start, barriers, |i, y| beyond(s, i, y), true);
-    let way = f.stops.first().map(|&end| {
-        let mut way = Vec::new();
-        let mut at = end;
-        for _ in 0..s.surface.v.len() {
-            let (x, z) = s.surface.xz(at.0);
-            way.push((x, f.stands[at.0][at.1], z));
-            at = f.from[at.0][at.1];
-            if at.0 == usize::MAX {
-                break;
-            }
-        }
-        way.reverse();
-        way
-    });
+    let way = f.stops.first().map(|&end| f.way(s, end));
     (way, f.count)
 }
 
 /// Whether a player could walk from `start` to some place on column `to`.
 pub fn reaches(t: &Terrain, world: &World, start: (i32, i32), to: (i32, i32)) -> bool {
+    way_to(t, world, start, to).is_some()
+}
+
+/// The way a player could walk from `start` to some place on column `to`, if any.
+pub fn way_to(t: &Terrain, world: &World, start: (i32, i32), to: (i32, i32)) -> Option<Way> {
     let s = t.shaped();
-    let Some(target) = s.surface.idx(to.0, to.1) else {
-        return false;
-    };
+    let target = s.surface.idx(to.0, to.1)?;
     let f = flood(s, world, start, true, |i, _| i == target, true);
-    !f.stops.is_empty()
+    f.stops.first().map(|&end| f.way(s, end))
 }
 
 /// Every place (feet `(x, y, z)`) a player could walk to from `start` where `stop(i, feet)`

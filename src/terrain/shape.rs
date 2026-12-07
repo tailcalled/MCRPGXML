@@ -40,6 +40,13 @@ pub const MARGIN: i32 = 80;
 const NEAR_WEIGHT: f32 = 0.85;
 /// Near and far terrain blend over this many blocks either side of the seam.
 const SEAM: f32 = 3.0;
+/// Where areas' edges differ, their weights (and so the far terrain's kinds: mountains, wooded
+/// hills, sea floor) change over at least about twice this many blocks: they are box-blurred
+/// twice with this radius (`blend_by_route`). Along the road the border eases over route points,
+/// but away from it the border wanders and can cross the land several times faster than the
+/// road runs; v8 blended mountains into lower forest hills over 8 blocks there, a bank of rock
+/// 35 blocks long.
+const EDGE_BLEND: usize = 10;
 /// Where the barrier band starts, beyond the playable strip (plus up to `BAND_WOBBLE`).
 pub const BAND_START: f32 = 6.0;
 const BAND_WOBBLE: f32 = 14.0;
@@ -1962,6 +1969,18 @@ fn blend_by_route(
         let k = (along.v[i] + shift).round().clamp(0.0, (n - 1) as f32) as usize;
         *v = per_k[k];
         edges.v[i] = edge_k[k];
+    }
+    // However fast the border crosses the land, the weights change over a width of it
+    // (`EDGE_BLEND`).
+    for c in 0..3 {
+        let mut one = base.like(0.0f32);
+        for (o, e) in one.v.iter_mut().zip(&edges.v) {
+            *o = e[c];
+        }
+        let one = grid::blur(&grid::blur(&one, EDGE_BLEND), EDGE_BLEND);
+        for (e, v) in edges.v.iter_mut().zip(&one.v) {
+            e[c] = *v;
+        }
     }
     (out, edges)
 }

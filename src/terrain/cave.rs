@@ -34,6 +34,12 @@ pub const COVER: i32 = 4;
 /// The half-width of an ordinary road's tunnel beside the centre line (before noise); a wider
 /// bed's is as much wider.
 const TUNNEL_HALF: i32 = 2;
+/// Where the tunnel meets a dressed room or a building, it is at most this far from the road's
+/// centre line on either side (7 wide), whatever the bed: their own doorways are framed for a
+/// passage that wide, and a wider one would run round the frame.
+pub const DOOR_HALF: i32 = 3;
+/// How far from such a room's footprint the tunnel keeps to [`DOOR_HALF`].
+const DOOR_LEAD: i32 = 2;
 /// How steeply the land falls away from what must cover a carved space (blocks per block).
 const CONE: f32 = 2.2;
 /// Extra height of the cone over the minimum cover (noise takes some of it away).
@@ -241,8 +247,23 @@ pub fn plan<T: Copy>(
         }
     };
 
+    // Whether a column is next to a dressed room or a building (whose own walls frame the
+    // doorways the tunnel comes in by).
+    let framed: Vec<((i32, i32), (i32, i32))> = sites
+        .iter()
+        .filter(|s| s.room.worked.is_some() || s.room.building)
+        .map(|s| (s.min, s.max))
+        .collect();
+    let at_door = |x: i32, z: i32| {
+        framed.iter().any(|&(lo, hi)| {
+            (lo.0 - DOOR_LEAD..=hi.0 + DOOR_LEAD).contains(&x)
+                && (lo.1 - DOOR_LEAD..=hi.1 + DOOR_LEAD).contains(&z)
+        })
+    };
+
     // The tunnel along the road: a ragged vault, carved across the road from each point of
     // the stretch (each column from the point nearest it, at its distance from the road).
+    // Next to a dressed room or a building it is no wider than their doorways ([`DOOR_HALF`]).
     let reach = TUNNEL_HALF + 1;
     for u in unders {
         let (a, b) = (u.k_in.min(n - 1), u.k_out.min(n - 1));
@@ -267,7 +288,7 @@ pub fn plan<T: Copy>(
                 let slab = half.rem_euclid(2) == 1;
                 let (fx, fz) = (x as f32, z as f32);
                 let w = TUNNEL_HALF + i32::from(noise::fbm(k_wall, fx, fz, 6.0, 2) > 0.2);
-                if off > w {
+                if off > w || (off + wider(k as usize).max(0) > DOOR_HALF && at_door(x, z)) {
                     continue;
                 }
                 let r = noise::fbm(k_roof, fx, fz, 5.0, 2);
