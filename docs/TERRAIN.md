@@ -319,7 +319,10 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    Where the edge is cliffs the target is the **mountains** (`shape::mountain`, v6: rolling
    foothills of 3 to 9 blocks over the first twenty blocks past the seam, then a rise over 80
    blocks that is gentle at the foot and steepens toward ridged crests up to 60 above; v1 to v5
-   rose at once and eased off higher up, a wall at the foot).
+   rose at once and eased off higher up, a wall at the foot). The rise starts 10 blocks past
+   the seam (`MOUNTAIN_FOOT`): v8 started it at the seam, and under a high crest the foothills
+   and the rise climbed together, 8 or 9 blocks in 6 over stretches of 35 to 85 columns (behind
+   Emberwick's village at seed 42 once Emberwick was longer).
    Rock shows only where the land is steep, so the lower slopes stay green. (v2 added a tiered
    "foot" of up to 22 blocks on top of everything behind the band: sheer and grey; the user
    preferred v1.) **By the sea** (v4) mountains ease down: their height above the land scales
@@ -413,9 +416,12 @@ and painting carves it out of the rock.
   floor (road block, slab on a half step). A site standing on the road takes the road's level.
   (`climb` was a parameter of the lamplighter's `tunnel` that nothing read: removed, so writing
   it is an error; its last tunnel is now natural cave.)
-- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high, its sides
-  and vault ragged by noise, each column carved from the route point nearest it at its
-  distance from the road (so it follows a turn; v8: v7 carved along x); a **room** for every
+- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high (beside a
+  wider bed as much wider), its sides and vault ragged by noise, each column carved from the
+  route point nearest it at its distance from the road (so it follows a turn; v8: v7 carved
+  along x). Within 2 blocks of a dressed room or a building it is at most 7 wide
+  (`cave::DOOR_HALF`), whatever the bed: their own walls frame the doorways it comes in by, for a
+  passage that wide (test `a_tunnel_meets_a_dressed_room_by_its_doorways`); a **room** for every
   site in the stretch (`SiteIn::room`): its footprint up to its highest block, not past a
   mouth (an exit portal's forecourt is in the open; v7 roofed it over); a building's walls
   meet the rock, a site whose inherited `cave` is `worked` gets dressed walls (`palette.wall`)
@@ -465,7 +471,9 @@ and painting carves it out of the rock.
   steps under it waterlogged (`box.set(..., waterlogged: flooded)`), and a grate of iron bars
   fills the far doorway; each doorway is a dressed frame out to the widest and highest the
   passage beyond can be (7 by 7), so nothing gets past the grate's sides or over it (v4's grate
-  stood in the hall and you could walk round it). Draining swaps the water and the grate away
+  stood in the hall and you could walk round it; in v8 the map's wide road bed, the lamps'
+  verge, carved the tunnel 9 wide up to the hall, which stands a block off the road's centre
+  on some seeds, and it ran round the frame: hence `DOOR_HALF`). Draining swaps the water and the grate away
   and dries the steps.
 - **Supports keep clear**: a build's blocks overhead (a gallery's beams) take the floor cells
   under them for anything too tall to stand there; what doesn't fit between them stands anyway,
@@ -695,7 +703,12 @@ blocks from everything placed.
 - **Sea**: the land runs down to a shore at the band and the sea floor deepens beyond it.
 - One per place (the largest weight of the areas' inherited `edge`); the scenery's shape blends
   between them where areas with different edges meet (over about 50 blocks along the road,
-  wandering far from it).
+  wandering far from it). The weights are then box-blurred (`shape::EDGE_BLEND`, radius 10,
+  twice), so they change over at least about 20 blocks of land: away from the road the
+  wandering border can cross the land several times faster than the road runs, and v8 blended
+  mountains into forest hills 12 blocks lower over 8 blocks there, a bank of rock 35 blocks
+  long (the Lamplighter at seed 42 with a longer Emberwick; test
+  `far_terrain_kinds_blend_where_edges_change`).
 - **Invisible barriers** (`minecraft:barrier`): a flood from the spawn over what a player could
   reach (a block up, any drop, swimming on the surface, the forest band's height included); each
   dry column it reaches past the barrier ring (the seam itself for cliffs, v6: nothing reachable

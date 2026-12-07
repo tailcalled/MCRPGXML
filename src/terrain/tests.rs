@@ -3698,9 +3698,12 @@ component tmap() {
 }
 
 /// Where the areas' edges differ, the far terrain's kinds blend over a width of land, also
-/// far from the road where the border between them wanders (`shape::FAR_BLEND`). The border
-/// could cross the land three times faster than the road runs, and mountains met lower
-/// forest hills in a bank of rock (seed 42 of the Lamplighter with a longer Emberwick).
+/// far from the road where the border between them wanders (`shape::EDGE_BLEND`): it could
+/// cross the land three times faster than the road runs, and mountains met lower forest hills
+/// in a bank of rock (seed 7 here; seed 42 of the Lamplighter with a longer Emberwick). And
+/// the mountains' foot is foothills only (`shape::MOUNTAIN_FOOT`): the foothills and the rise
+/// climbed together, 9 in 6 (seed 9 here, 2 at the map's start, the Lamplighter at seed 42
+/// behind Emberwick's village).
 #[test]
 fn far_terrain_kinds_blend_where_edges_change() {
     let src = r#"
@@ -3713,16 +3716,10 @@ component tmap() {
 }
 "#;
     let mut walls = Vec::new();
-    for seed in 0..9 {
+    for seed in 0..10 {
         let o = run(src, seed).unwrap_or_else(|d| panic!("{d:?}"));
-        // Away from the map's ends (where the land stops soon past the road).
-        let route = &o.terrain.shaped().route;
-        let (a, b) = (route[0].0 + 40, route[route.len() - 1].0 - 40);
         let (runs, _) = seam_walls(&o);
-        let mut runs = runs
-            .into_iter()
-            .filter(|r| r.iter().all(|&(x, _)| (a..=b).contains(&x)));
-        if let Some(r) = runs.next().filter(|r| r.len() > 20) {
+        if let Some(r) = runs.first().filter(|r| r.len() > 20) {
             walls.push(format!(
                 "seed {seed}: {} columns from {:?} to {:?}",
                 r.len(),
