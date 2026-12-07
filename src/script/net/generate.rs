@@ -148,6 +148,14 @@ impl Gen {
             from_inner.extend(p.bound.clone());
         }
         guard(&mut p.main, &from_inner);
+        // The inner component's code can come back to itself through `main` (it emits, or sets what a `when` there
+        // watches, and `main` calls it again), so it states a policy too: one that can't wait for a call of itself.
+        if let Some(c) = &mut p.inner {
+            for code in c.codes.iter_mut().filter(|c| c.policy.is_none()) {
+                let ret = matches!(&code.head, Head::Fn { ret: Some(_), .. });
+                code.policy = Some(if ret || self.one_in(2) { "concurrent" } else { "restarting" });
+            }
+        }
         self.runs(&mut p);
         p
     }
