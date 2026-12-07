@@ -2410,8 +2410,8 @@ fn a_static_when_reads_only_static_members() {
     static state count: int = 0;
     pub state read: bool = false;
     static state done: bool = false;
-    static when count >= 3 && !done { done = true; tally(); }
-    static fn tally() { for x in note.all { if x.read { count += 1; } } }
+    static exclusive when count >= 3 && !done { done = true; tally(); }
+    static concurrent fn tally() { for x in note.all { if x.read { count += 1; } } }
 }
 component m() { <map title="m"><area><note/></area></map> }"#,
     );

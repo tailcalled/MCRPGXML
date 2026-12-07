@@ -755,8 +755,10 @@ exclusive fn talk() { mira: "Keep that flame close."; }
 exclusive on ending(choice: Ending) { wait 3s; ... }
 ```
 
-- A missing policy is an error that names the statement that waits. Code that never waits can't
-  overlap and needs none; one written there is a warning. What was started with `fork` or `emit`
+- A missing policy is an error that names the statement that waits. Code that comes back to itself
+  while it runs (recursion, a `when` it wakes, an `emit` whose handler calls it) overlaps too and
+  needs one as well (the error shows the chain); with a result it can only be `concurrent`. Code
+  that does neither can't overlap and needs none; one written there is a warning. What was started with `fork` or `emit`
   isn't waited for: `fork kindle();` as the last line leaves a function without a wait.
 - **`on start`** runs once per world, so it needs none either.
 - **Helpers** have one of their own, also when a single `exclusive` function is all that calls them:

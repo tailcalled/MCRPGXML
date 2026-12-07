@@ -755,7 +755,7 @@ fn own_calls(ck: &Checker<'_>, c: CompId, e: &Expr, out: &mut Vec<String>) {
 }
 
 /// Every expression in `e`, itself included (not those in element values), in no particular order.
-fn walk<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
+pub(super) fn walk<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
     let mut stack = vec![e];
     while let Some(e) = stack.pop() {
         f(e);

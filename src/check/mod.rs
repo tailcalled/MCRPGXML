@@ -35,6 +35,7 @@ mod markup;
 pub mod not_yet;
 pub mod places;
 mod policy;
+mod reentry;
 mod rest;
 mod sources;
 mod suggest;
@@ -46,6 +47,8 @@ mod unread;
 mod kind_tests;
 #[cfg(test)]
 mod layout_table_tests;
+#[cfg(test)]
+mod reentry_tests;
 #[cfg(test)]
 mod ref_tests;
 #[cfg(test)]
