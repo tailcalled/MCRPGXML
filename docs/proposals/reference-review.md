@@ -72,4 +72,52 @@ added at the end.
 
 ## The agent review's findings
 
-(to be added)
+In `reference-review-findings.md` (parts 1-3, with evidence).
+
+## Decisions (user, 2026-12-07)
+
+Batches, each for one agent; the docs are rewritten after them, once.
+
+**Batch A, checker and language:**
+- L1: `lever.on` renamed `lever.powered`; `changes` a keyword (no exceptions to the keyword rule).
+- L2: `bool?` doesn't coerce to `bool`.
+- L3: a string literal coerces to an ItemKind where one is expected (`"bread"`), as to a block.
+- L4: `layout` is an ordinary enum param. Events: **no declarations** (user); the events a component sends are
+  inferred from its `emit`s and `bubble`s, and a handler is checked against those and against the built-in events of
+  the element's kind (`on:pickup` on a zombie is an error).
+- L5: `<turn>` with a signed angle needs no `dir`.
+- L7: placement properties only on elements in the world.
+- L8: tests need no `<map>` (check; probably so already, then only the reference says it).
+- L11: command-line overrides for limits whose hitting is an error or a warning (iteration caps and the like),
+  never for anything that changes a successful build's output.
+- L12: a warning when a `parallel` branch assigns the function's locals.
+- L13: entity attributes are type-checked.
+- Silent no-ops become errors: `on use { }` as a member; built-in events on kinds that never send them.
+- Errors only `build` finds move to `check` where they can (two map components; a runtime value reaching an item
+  through a param; int state read in a build).
+
+**Batch B, std and layout:**
+- C6: `islet` removed (`<hill rise={2}>`).
+- C7: `layout="building"` and `"floor"` choosable on other elements, if cheap; else out of the layout enum.
+- L6: `layout="cluster"` renamed `layout="village"`.
+- `chest.locked = false` replaces `unlock()`/`lock()` (a field, like `door.open`).
+- S5: items as the game sees them: `has(honey_bottle)` counts every honey bottle, custom ones built on it included; an
+  item component built on another counts as that one; `honey_bottle.vanilla` is the strict match.
+
+**Batch C, runtime:**
+- C2: `x.children` includes elements under a reactive `{% if %}`, guarded by whether they're shown.
+- C3: an item a script gives is made when given (a decided sink), so its name can follow state; numbers in decided sinks
+  via macros.
+- C4/C10: counts, volume, pitch, effect levels and the like may be runtime numbers (macros); runtime `wait` durations.
+- C11: `wait until` wakes on the sources `when` watches, polling only for what can't be watched.
+- S3: runtime text: text state, text params and locals (storage strings; macros to build them).
+- L9/L10: the test runner, and what is declared but does nothing (`test`, `sim`, `quest.hint`; cameras and `loot`
+  after).
+
+**Road trees** (C8/C9; decided 2026-12-03, now moved up): areas in areas act like areas in a map; what is `route`'s
+belongs to `route`.
+
+**Proposals first** (user to read): `Actor`, a type for live things that may never have been in the tree, `ref T` staying
+an element of the final tree (S1/S2); summons through spawners a script sets off, with `.alive` (L22).
+
+**Later:** S4 runtime lists. **Doc only:** D1-D13 and C1/C5, in the rewrite.
