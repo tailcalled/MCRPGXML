@@ -1,6 +1,6 @@
 # Proposal: actors, and summons through spawners (2026-12-07)
 
-Status: **draft for the user.** From the reference review (`reference-review.md`, S1/S2 and L22); facts in
+Status: **accepted** (user, 2026-12-07) as revised below. From the reference review (`reference-review.md`, S1/S2 and L22); facts in
 `reference-review-findings.md`, part 3.
 
 ## 1. `ref T` and `Actor`
@@ -15,51 +15,43 @@ Status: **draft for the user.** From the reference review (`reference-review.md`
 A rule true of one is false of the other. "An element in the world" fails for items (a `ref Item` in a chest names the
 place in the tree, not the stack once someone takes it), "an element of the tree" fails for a spawned zombie.
 
-**Proposal.**
+**Decided (user, 2026-12-07).**
 - **`ref T` is an element of the final tree**, nothing else. Its members are what the element is: `door.open`, `room`,
   an NPC's `say`. Known when compiled.
-- **`Actor` is a live thing in the world**: a mob, a villager, a player, an armour stand. A value at runtime (its
-  number), which may stop existing: `a.alive`. Its members are what any entity has: `health`, `alive`, `room`,
-  `teleport_to`, `effect`, `kill`... A handler's attacker (`by`), a spawner's mob in its own handlers and what
-  `spawn_near` makes are `Actor`s.
-- **A placed NPC is both**: `ref villager` for what it is in the source, `npc.actor` (or a conversion where an `Actor` is
-  expected) for the live body. `Player` fits where an `Actor` is expected.
-- **State may hold an `Actor`** (`state target: Actor? = none`): it is a number already. Reading a dead or unloaded
-  one gives `none`-like behaviour (`target?.alive` is false). That covers "the mob that hit me last", "the boss's
-  current target". State holding a `ref T` stays out (it needs dispatch over every element, S2); not needed yet.
+- **`Actor` is a live thing in the world**: a mob, a villager, a player, an armour stand that a script got hold of at
+  runtime: a handler's attacker (`by`), what `spawn_near` makes. A value at runtime (its number). Its members are what any
+  entity has: `health`, `room`, `teleport_to`, `effect`, `kill`... `Player` fits where an `Actor` is expected.
+- **A dead or unloaded actor reads as `none`.** So there is no `alive`: `Actor?` and the ordinary ways to read an
+  optional (`a ?? d`, a check against `none`) say it. (`?.` is not part of the language.)
+- **Elements stay elements.** A spawner's mob is a `ref Entity`: its mobs correspond one to one with the spawner's
+  entity children, which are elements. So is a placed NPC. **`e.actor: Actor?`** gives the live body when there is one
+  (none while the slot is empty or the mob dead).
+- **State may hold an `Actor?`**: it is a number already. That covers "the mob that hit me last", "the boss's target".
+  State holding a `ref T` stays out (it needs dispatch over every element, S2).
 
-**Why the name.** `Mob` reads as an enemy; `Entity` is taken by the kind of elements (`<zombie/>` in markup);
-`Living` misses armour stands. `Actor` is the usual game-engine word for "something in the world that acts or is
-acted on". Open to another word.
+**Cost.** Mostly the checker (a type, which members are on which, `.actor`); the runtime already has the numbers (`eid`)
+for all sources. Placed NPCs get an eid at set-up.
 
-**Cost.** Mostly the checker (a type, conversions, which members are on which); the runtime already has the numbers
-(`eid`) for all three sources. Placed NPCs get an eid at set-up.
+## 2. Summons: a list of actors
 
-## 2. Summons through spawners
+**The problem.** `spawn_near` has no bound across calls, so the Lamplighter's boss fills its room. A `max` would silently do
+nothing when full, but the boss *says* something when it summons, and shouldn't when nothing comes (user). Reusing
+`<spawner>` would overload what a spawner means (user).
 
-**The problem.** `spawn_near` has no bound across calls, so the Lamplighter's boss fills its room. A `max` on it would
-silently do nothing when full, but the boss *says* something when it summons, and shouldn't when nothing comes (user).
-Lists of mobs would let a script count, but are a semantic nightmare (user).
-
-**Proposal.** A `<spawner>` already is a bounded group of mobs: one per slot, never more alive than its slots. Let a script
-set one off:
-- `trigger="script"`: it spawns nothing by itself.
-- `sp.spawn()` fills its empty slots now (all of them, or `sp.spawn(n)` up to n); returns how many came.
-- `sp.alive`: how many of its mobs are alive (one selector count).
-- Its mobs are its own: when the spawner's reactive case hides, or `sp.clear()`, they go.
+**Decided direction (user, 2026-12-07): a list of actors, built in, as a known exception.** General runtime lists stay a
+"later" (S4); this one type exists now, and the inconsistency is admitted until they come.
+- `state adds: Actors;` (empty at first): the actors a component made and still has. Dead or unloaded ones drop out by
+  themselves.
+- `adds.spawn(at, <zombie/>)` makes the mob(s) and adds them; `spawn_near` stays for one-off things nobody tracks.
+- `adds.count`: how many are alive; `for a in adds { ... }`, each an `Actor`; `adds.clear()` kills them all.
 
 The boss:
 ```
-<spawner ref="adds" trigger="script"><zombie/><zombie/><skeleton/></spawner>
+state adds: Actors;
 ...
-if adds.alive < 2 { say "Rise, my servants!"; adds.spawn(); }
+if adds.count < 3 { say "Rise, my servants!"; adds.spawn(here, <zombie/>); }
 ```
-Bounded by construction (three slots), the script can ask before it speaks, and no list exists. `spawn_near` stays for
-one-off things (a chicken from a hat), with its per-call limit; the conventions point summons to spawners.
+At runtime it is a tag per list on the mobs (one selector for `count`, `for` and `clear`), so it costs little.
 
-**Cost.** Small: the spawner runtime exists (`script/spawners.rs`); a trigger value, two members and a count.
-
-## Questions for the user
-1. `Actor`, or another word?
-2. A placed NPC: `npc.actor`, or does `ref villager` convert to `Actor` by itself where one is expected?
-3. `sp.spawn()` filling all empty slots, or one at a time by default?
+## Open
+- The name of the list type (`Actors`?), and whether `for a in adds` is in from the start.
