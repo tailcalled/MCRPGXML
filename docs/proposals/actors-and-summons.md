@@ -25,7 +25,11 @@ place in the tree, not the stack once someone takes it), "an element of the tree
   optional (`a ?? d`, a check against `none`) say it. (`?.` is not part of the language.)
 - **Elements stay elements.** A spawner's mob is a `ref Entity`: its mobs correspond one to one with the spawner's
   entity children, which are elements. So is a placed NPC. **`e.actor: Actor?`** gives the live body when there is one
-  (none while the slot is empty or the mob dead).
+  (none while the slot is empty or the mob dead). That is the common case: one or none.
+- **What is live is on `Actor`, what is written is on the element** (user): `health`, `room`, where it stands, effects,
+  `kill`, `teleport_to` are `Actor`'s (`npc.actor?` ... read through the optional); an entity element keeps what the
+  source says of it (its name, its looks, its attributes) and what the map does with the element (its conversations,
+  its handlers).
 - **State may hold an `Actor?`**: it is a number already. That covers "the mob that hit me last", "the boss's target".
   State holding a `ref T` stays out (it needs dispatch over every element, S2).
 
@@ -38,18 +42,23 @@ for all sources. Placed NPCs get an eid at set-up.
 nothing when full, but the boss *says* something when it summons, and shouldn't when nothing comes (user). Reusing
 `<spawner>` would overload what a spawner means (user).
 
-**Decided (user, 2026-12-07): `[Actor]`, a real list type, the only one allowed in runtime state for now.** General
-runtime lists stay a "later" (S4); this is that type with a few operations, so nothing changes for maps when they come.
-- `state adds: [Actor] = [];`
-- `spawn_near` returns `[Actor]`: the mobs it made (one element can make several). `adds += spawn_near(here, <zombie/>);`
-- `adds.len()`, `for a in adds { ... }` (each an `Actor`), `adds = [];` (forgets them), `for a in adds { a.kill(); }`.
-- Dead or unloaded actors drop out by themselves, as a dead actor reads as `none`: so `adds.len()` is how many are alive.
+**Decided (user, 2026-12-07/08): `ref` on markup in scripts, and `.actors`.** No list state and no places.
+- **`ref` is allowed on any markup written in a script** (`spawn_near(here, <zombie ref="spawns"/>)`,
+  `player.give(<lamp_oil ref="oil"/>)`), as on markup in a component's tree: it names that element, visible in the
+  whole component. It is a blueprint that may be made many times, so it has the element's members, not a live body's.
+- **`x.actors: [Actor]`**, read only, on an entity element written in a script: the live mobs made from it (one
+  selector over the element's tag, which its mobs carry already). `len()`, `for a in spawns.actors { ... }`. Dead or
+  unloaded ones aren't in it.
+- `[Actor]` is a list only ever read; general runtime lists stay a "later" (S4).
 
 The boss:
 ```
-state adds: [Actor] = [];
-...
-if adds.len() < 3 { say "Rise, my servants!"; adds += spawn_near(here, <zombie/>); }
+pub fn summon() {
+    if spawns.actors.len() < 3 {
+        say "Rise, my servants!";
+        spawn_near(here, <zombie ref="spawns"/>);
+    }
+}
 ```
-At runtime it is a tag per list on the mobs (one selector for `len`, `for` and clearing), so it costs little.
+At runtime the mobs already carry the element's tag, so `len` and `for` are one selector each.
 
