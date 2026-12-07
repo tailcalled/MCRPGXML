@@ -38,20 +38,18 @@ for all sources. Placed NPCs get an eid at set-up.
 nothing when full, but the boss *says* something when it summons, and shouldn't when nothing comes (user). Reusing
 `<spawner>` would overload what a spawner means (user).
 
-**Decided direction (user, 2026-12-07): a list of actors, built in, as a known exception.** General runtime lists stay a
-"later" (S4); this one type exists now, and the inconsistency is admitted until they come.
-- `state adds: Actors;` (empty at first): the actors a component made and still has. Dead or unloaded ones drop out by
-  themselves.
-- `adds.spawn(at, <zombie/>)` makes the mob(s) and adds them; `spawn_near` stays for one-off things nobody tracks.
-- `adds.count`: how many are alive; `for a in adds { ... }`, each an `Actor`; `adds.clear()` kills them all.
+**Decided (user, 2026-12-07): `[Actor]`, a real list type, the only one allowed in runtime state for now.** General
+runtime lists stay a "later" (S4); this is that type with a few operations, so nothing changes for maps when they come.
+- `state adds: [Actor] = [];`
+- `spawn_near` returns `[Actor]`: the mobs it made (one element can make several). `adds += spawn_near(here, <zombie/>);`
+- `adds.len()`, `for a in adds { ... }` (each an `Actor`), `adds = [];` (forgets them), `for a in adds { a.kill(); }`.
+- Dead or unloaded actors drop out by themselves, as a dead actor reads as `none`: so `adds.len()` is how many are alive.
 
 The boss:
 ```
-state adds: Actors;
+state adds: [Actor] = [];
 ...
-if adds.count < 3 { say "Rise, my servants!"; adds.spawn(here, <zombie/>); }
+if adds.len() < 3 { say "Rise, my servants!"; adds += spawn_near(here, <zombie/>); }
 ```
-At runtime it is a tag per list on the mobs (one selector for `count`, `for` and `clear`), so it costs little.
+At runtime it is a tag per list on the mobs (one selector for `len`, `for` and clearing), so it costs little.
 
-## Open
-- The name of the list type (`Actors`?), and whether `for a in adds` is in from the start.
