@@ -3697,13 +3697,11 @@ component tmap() {
     }
 }
 
-/// Where the areas' edges differ, the far terrain's kinds blend over a width of land, also
-/// far from the road where the border between them wanders (`shape::EDGE_BLEND`): it could
-/// cross the land three times faster than the road runs, and mountains met lower forest hills
-/// in a bank of rock (seed 7 here; seed 42 of the Lamplighter with a longer Emberwick). And
-/// the mountains' foot is foothills only (`shape::MOUNTAIN_FOOT`): the foothills and the rise
-/// climbed together, 9 in 6 (seed 9 here, 2 at the map's start, the Lamplighter at seed 42
-/// behind Emberwick's village).
+/// Where the areas' edges differ, mountains meet forest hills without a wall, also far from
+/// the road where the border between them wanders. The wall was the mountains' foot: their
+/// foothills and their rise climbed together from the seam, 9 in 6 (seeds 2, 7 and 9 here; the
+/// Lamplighter at seed 42 with a longer Emberwick, behind its village and north of it), until
+/// the rise started past the foothills (`shape::MOUNTAIN_FOOT`).
 #[test]
 fn far_terrain_kinds_blend_where_edges_change() {
     let src = r#"

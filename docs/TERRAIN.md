@@ -322,7 +322,8 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    rose at once and eased off higher up, a wall at the foot). The rise starts 10 blocks past
    the seam (`MOUNTAIN_FOOT`): v8 started it at the seam, and under a high crest the foothills
    and the rise climbed together, 8 or 9 blocks in 6 over stretches of 35 to 85 columns (behind
-   Emberwick's village at seed 42 once Emberwick was longer).
+   Emberwick's village at seed 42 once Emberwick was longer, and where cliffs meet a forest edge
+   north of Emberwick; test `far_terrain_kinds_blend_where_edges_change`).
    Rock shows only where the land is steep, so the lower slopes stay green. (v2 added a tiered
    "foot" of up to 22 blocks on top of everything behind the band: sheer and grey; the user
    preferred v1.) **By the sea** (v4) mountains ease down: their height above the land scales
@@ -703,12 +704,7 @@ blocks from everything placed.
 - **Sea**: the land runs down to a shore at the band and the sea floor deepens beyond it.
 - One per place (the largest weight of the areas' inherited `edge`); the scenery's shape blends
   between them where areas with different edges meet (over about 50 blocks along the road,
-  wandering far from it). The weights are then box-blurred (`shape::EDGE_BLEND`, radius 10,
-  twice), so they change over at least about 20 blocks of land: away from the road the
-  wandering border can cross the land several times faster than the road runs, and v8 blended
-  mountains into forest hills 12 blocks lower over 8 blocks there, a bank of rock 35 blocks
-  long (the Lamplighter at seed 42 with a longer Emberwick; test
-  `far_terrain_kinds_blend_where_edges_change`).
+  wandering far from it).
 - **Invisible barriers** (`minecraft:barrier`): a flood from the spawn over what a player could
   reach (a block up, any drop, swimming on the surface, the forest band's height included); each
   dry column it reaches past the barrier ring (the seam itself for cliffs, v6: nothing reachable
