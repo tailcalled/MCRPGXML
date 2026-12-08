@@ -52,6 +52,9 @@ const ROAD_REACH: f32 = 9.0;
 const MAX_REACH: f32 = 32.0;
 /// The road keeps the level it has inside a mountain this far out of each mouth.
 const MOUTH_LEVEL: usize = 12;
+/// Over this many route points away from where something holds the road at a level, the
+/// land's own relief comes in under it (terrain v9: [`free_road`]).
+const FREE_EASE: f32 = 16.0;
 /// The barrier band's width.
 pub const BAND_WIDTH: f32 = 7.0;
 /// Past the end of the map's road the playable strip runs on only this far (and up to
@@ -396,7 +399,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         .collect();
     // Where the road is a deck: over water it stands on posts, and the water runs on under it.
     let deck_k: Vec<bool> = sk.reach.iter().map(|r| r.deck).collect();
-    let half = super::profile::profile(&sk.route, &absolute, None, &deck_k)?;
+    let half = super::profile::profile(&sk.route, &absolute, None, &deck_k, &[])?;
     let ((ex0, ez0), (ex1, ez1)) = sk.extent;
     let (x0, z0) = (ex0 - MARGIN, ez0 - MARGIN);
     let w = (ex1 - ex0 + 1 + 2 * MARGIN) as usize;
@@ -434,6 +437,14 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         near.get(x, z).filter(|&k| k >= 0).map(|k| k as usize)
     };
     let under_at = |i: usize| -> bool { near.v[i] >= 0 && under_k[near.v[i] as usize] };
+    // Where the road is level (what stands on it, where an access road leaves it), and how
+    // free it is elsewhere to follow the land's own relief, per route point (terrain v9).
+    let level_k = level_stretches(&route, sites, &sk.access, &main);
+    let free_k = free_road(&sk.route, &sk.landforms, &deck_k, &under_k);
+    let free_at = |i: usize| -> f32 {
+        let k = near.v[i];
+        if k < 0 { 0.0 } else { free_k[k as usize] }
+    };
     let route_surf = |i: usize| -> f32 {
         let k = near.v[i];
         if k < 0 {
@@ -705,13 +716,15 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let k_hill = noise::sub(seed, "hills");
     let k_near = noise::sub(seed, "near");
     // The near land, everywhere (beyond the seam it is what the far terrain stands on): the
-    // base level with the near land's own character (`near_relief`), calm by the road.
+    // base level with the near land's own character (`near_relief`). Calm by the road only
+    // where something holds the road at a level; elsewhere the relief runs on under the road
+    // (terrain v9: v6 to v8 calmed it everywhere, so the road had no relief to follow).
     let near_land: Vec<f32> = reference
         .iter()
         .enumerate()
         .map(|(i, &r)| {
             let (x, z) = base.xz(i);
-            let calm = smoothstep(3.0, 14.0, dr.v[i]);
+            let calm = smoothstep(3.0, 14.0, dr.v[i]).max(free_at(i));
             let shore = smoothstep(2.0, 20.0, to_sea.v[i]);
             r + calm * shore * (0.5 + rough(i)) * near_relief(k_near, x as f32, z as f32)
         })
@@ -810,9 +823,18 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             },
         );
     }
+    // The road's corridor: at the first pass's level where something holds the road there,
+    // with the near land's relief on top where it is free (the second pass follows it).
     for i in (0..w * d).filter(|&i| !under_at(i)) {
         let a = 1.0 - smoothstep(3.0, 14.0, dr.v[i]);
-        over(&mut tgt, &mut wgt, i, route_surf(i), a);
+        let relief = near_land[i] - reference[i];
+        over(
+            &mut tgt,
+            &mut wgt,
+            i,
+            route_surf(i) + free_at(i) * relief,
+            a,
+        );
     }
 
     // --- The solve, at a quarter resolution.
@@ -920,7 +942,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut outlines: BTreeMap<Path, Vec<(i32, i32)>> = BTreeMap::new();
     for j in order {
         if forms[j].form == Form::Basin && lake_road.is_none() {
-            let half1 = super::profile::profile(&sk.route, &forms, None, &deck_k)?;
+            let half1 = super::profile::profile(&sk.route, &forms, None, &deck_k, &[])?;
             lake_road = Some(
                 route
                     .iter()
@@ -1010,7 +1032,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
 
-    // --- Detail: eroded-looking noise, scaled by roughness, none near the road or on tops.
+    // --- Detail: eroded-looking noise, scaled by roughness, little on tops or by a held road.
     let k_detail = noise::sub(seed, "detail");
     let k_fine = noise::sub(seed, "fine");
     for i in 0..w * d {
@@ -1019,7 +1041,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let near_road = if under_at(i) {
             1.0
         } else {
-            0.25 + 0.75 * smoothstep(3.0, 14.0, dr.v[i])
+            // (Calm by the road where something holds it at a level.)
+            0.25 + 0.75 * smoothstep(3.0, 14.0, dr.v[i]).max(free_at(i))
         };
         let wild = smoothstep(band_start.v[i], band_start.v[i] + 30.0, strip.v[i]);
         let wet = if plan.v[i] != NO_WATER && plan_kind.v[i] != WaterKind::Sea {
@@ -1114,7 +1137,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             }
         }
     }
-    let half2 = super::profile::profile(&sk.route, &forms, Some(&along), &deck_k)?;
+    let half2 = super::profile::profile(&sk.route, &forms, Some(&along), &deck_k, &level_k)?;
     for (r, &hh) in route.iter_mut().zip(&half2) {
         r.2 = hh;
     }
@@ -1864,6 +1887,96 @@ fn coast_factor(to_sea: f32, fx: f32, fz: f32, k_hill: u64) -> f32 {
     let u = smoothstep(2.0, 55.0, to_sea + wander);
     // Concave: the slope is gentlest near the water.
     u * u * (0.4 + 0.6 * u)
+}
+
+/// The stretches of road that are level (route indices, inclusive; terrain v9): through what
+/// stands on it (a gate, a portal: a site its centre line crosses, grown by a block) and where an
+/// access road leaves it (the road's points nearest the access road's cells on it, and two more
+/// either way), so neither stands on a step. Each reaches a point past them, so the slab below
+/// a step beside them falls outside.
+fn level_stretches(
+    route: &[(i32, i32, i32)],
+    sites: &[SiteIn],
+    access: &[AccessRoad],
+    main: &RoadDist,
+) -> Vec<(usize, usize)> {
+    let n = route.len();
+    let mut out = Vec::new();
+    for s in sites.iter().filter(|s| s.room.is_none()) {
+        let on = |&(x, z, _): &(i32, i32, i32)| {
+            (s.min.0 - 1..=s.max.0 + 1).contains(&x) && (s.min.1 - 1..=s.max.1 + 1).contains(&z)
+        };
+        if let (Some(a), Some(b)) = (route.iter().position(on), route.iter().rposition(on)) {
+            out.push((a.saturating_sub(1), (b + 1).min(n - 1)));
+        }
+    }
+    for (cells, _) in access {
+        let ks: Vec<usize> = cells
+            .iter()
+            .filter(|&&(x, z)| main.paved.get(x, z).is_some_and(|d| d <= ROAD_HALF + 0.5))
+            .filter_map(|&(x, z)| main.near.get(x, z).filter(|&k| k >= 0))
+            .map(|k| k as usize)
+            .collect();
+        if let (Some(&a), Some(&b)) = (ks.iter().min(), ks.iter().max()) {
+            out.push((a.saturating_sub(3), (b + 3).min(n - 1)));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// How free the road is to follow the land's own relief, per route point (0..1; terrain v9).
+/// It is held (0) where a landform holds it at a level (`profile::held`: a crossed hill's or
+/// mountain's top, shallows, a marsh's or a shore's water level, a deck and its shore), through
+/// a mountain and its mouths' level stretches; free (1) [`FREE_EASE`] points away from all
+/// of them. (A level stretch, [`level_stretches`], isn't held: the profile keeps the road level
+/// through it at the ground's mean, and the land's relief runs on round it.)
+fn free_road(
+    route: &[(i32, i32)],
+    landforms: &[Landform],
+    deck: &[bool],
+    under: &[bool],
+) -> Vec<f32> {
+    let n = route.len();
+    let mut held = super::profile::held(route, landforms, deck);
+    for (k, _) in under.iter().enumerate().filter(|(_, u)| **u) {
+        for h in held
+            .iter_mut()
+            .take((k + MOUTH_LEVEL + 1).min(n))
+            .skip(k.saturating_sub(MOUTH_LEVEL))
+        {
+            *h = true;
+        }
+    }
+    gaps(&held)
+        .iter()
+        .map(|&g| smoothstep(2.0, FREE_EASE, g))
+        .collect()
+}
+
+/// Per point, how many points away the nearest `true` one is (`f32::MAX` if none is).
+fn gaps(held: &[bool]) -> Vec<f32> {
+    let n = held.len();
+    let mut gap = vec![f32::MAX; n];
+    let mut last = None;
+    for k in 0..n {
+        if held[k] {
+            last = Some(k);
+        }
+        if let Some(j) = last {
+            gap[k] = (k - j) as f32;
+        }
+    }
+    last = None;
+    for k in (0..n).rev() {
+        if held[k] {
+            last = Some(k);
+        }
+        if let Some(j) = last {
+            gap[k] = gap[k].min((j - k) as f32);
+        }
+    }
+    gap
 }
 
 /// The ambient land level per route point: a lower envelope of the road's surface over about

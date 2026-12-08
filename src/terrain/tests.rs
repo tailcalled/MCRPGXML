@@ -3757,3 +3757,71 @@ component tmap() {
     }
     assert!(walls.is_empty(), "walls past the seam: {walls:?}");
 }
+
+/// Terrain v9: in a plain area (nothing holds the road at a level) the road follows the land's
+/// own relief: it changes height at least half as often as the land a little way beside it
+/// (10 blocks either side, smoothed along the road as the road's wish is), and it stays within
+/// two blocks of the land under it (no embankment, no trench). v6 to v8 pinned the land by
+/// the road to one level, so the road ran dead flat through rolling land.
+#[test]
+fn the_road_follows_the_relief_of_a_plain_area() {
+    let src = r#"component m() { <map title="T" edge="forest">
+        <area length={240} biome="plains"><chest side="left"/></area>
+    </map> }"#;
+    let (mut road_changes, mut land_changes, mut points) = (0, 0, 0);
+    for seed in 0..3 {
+        let o = run(src, seed).unwrap_or_else(|d| panic!("{d:?}"));
+        let s = o.terrain.shaped();
+        let a = &s.areas[0];
+        // Away from the road's ends (where the land closes round it).
+        let (k0, k1) = (a.along.0 + 24, a.along.1.saturating_sub(24));
+        assert!(k1 > k0 + 100, "a long plain stretch: {k0}..{k1}");
+        let n = s.route.len();
+        let beside: Vec<f32> = (k0..=k1)
+            .map(|k| {
+                let (p, q) = (s.route[k.saturating_sub(3)], s.route[(k + 3).min(n - 1)]);
+                let (tx, tz) = ((q.0 - p.0) as f32, (q.1 - p.1) as f32);
+                let len = (tx * tx + tz * tz).sqrt().max(1.0);
+                let (x, z) = (s.route[k].0 as f32, s.route[k].1 as f32);
+                let side = |o: f32| {
+                    s.land.at(
+                        (x - tz / len * o).round() as i32,
+                        (z + tx / len * o).round() as i32,
+                    ) as f32
+                };
+                (side(10.0) + side(-10.0)) / 2.0
+            })
+            .collect();
+        let land: Vec<i32> = shape::smooth_line(&beside, 5)
+            .iter()
+            .map(|v| v.round() as i32)
+            .collect();
+        let road: Vec<i32> = (k0..=k1).map(|k| s.route[k].2 / 2).collect();
+        let changes = |v: &[i32]| v.windows(2).filter(|w| w[0] != w[1]).count();
+        road_changes += changes(&road);
+        land_changes += changes(&land);
+        points += k1 - k0;
+        for k in k0..=k1 {
+            let (x, z, h) = s.route[k];
+            let l = s.land.at(x, z);
+            assert!(
+                (h / 2 - l).abs() <= 2,
+                "seed {seed}: the road at ({x}, {z}) is at y {} on land at {l}",
+                h / 2
+            );
+        }
+    }
+    let per100 = |c: usize| 100.0 * c as f32 / points as f32;
+    eprintln!(
+        "per 100 blocks: road {:.1}, land beside it {:.1}",
+        per100(road_changes),
+        per100(land_changes)
+    );
+    assert!(land_changes > 0, "the land beside the road has relief");
+    assert!(
+        2 * road_changes >= land_changes,
+        "the road changes height {:.1} times per 100 blocks, the land beside it {:.1}",
+        per100(road_changes),
+        per100(land_changes)
+    );
+}

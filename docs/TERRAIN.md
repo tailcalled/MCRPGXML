@@ -1,4 +1,4 @@
-# Terrain (v8)
+# Terrain (v9)
 
 `src/terrain/` turns a laid-out map into a landscape: hills, a marsh, a coast, a river, the
 valley the road runs along, and mountains, forest or open sea beyond it. The design and its
@@ -61,7 +61,7 @@ staircases, an abrupt meadow edge, like a quarry). Now:
 - **Two layers.** The **near land** (where players walk) is a real target everywhere: the road's
   level (from the landforms that hold it at a water level only), a gentle valley rise away from
   the road, and a character of its own (`shape::near_relief`: rolling ground, the odd low knoll
-  or hollow, benches), calm by the road. The **far terrain** (mountains, forest hills, the sea
+  or hollow, benches), calm by the road (v9: only where something holds the road at a level). The **far terrain** (mountains, forest hills, the sea
   floor) stands on the near land past the **seam** (the band's start), and the two blend only
   over 3 blocks either side of it, so nothing stretches across a gap as an even ramp.
 - **Mountains** rise gently at the foot and steepen toward the crests (`shape::mountain`; v1 to
@@ -207,6 +207,39 @@ v8 (the terrain leftovers of v6 and v7):
   bridge, `look1_*` and `look2_*` the Underdelve's mouths; `landforms/look0_*` the tall
   stack's stepped bridge; `after/underground_turn*` the probe map `underground_turn.rml`).
 
+v9 (the user: the main road was "flat as a pancake" inside areas; investigation
+`docs/reports/current/2026-12-08-flat-road.md`):
+- **The road follows the land's own relief.** The profile's second pass follows the shaped
+  land, but v6 to v8 pinned the land within 3 blocks of the road to the first pass's level (the
+  corridor target at weight 1) and calmed `near_relief` and the detail noise there, so the
+  land under the road was flat and the second pass gave the flat first pass back. Since v7 and
+  v8 took away the hill and stack holds, nothing else gave the road any slope. Now
+  `shape::free_road` says how free the road is per route point: **held** (0) where a landform
+  holds it at a level (`profile::held`: a crossed hill's or mountain's top, shallows, a marsh's
+  or a shore's water level, a deck over a lake and its shore), through a mountain and its
+  mouths' level stretches (`MOUTH_LEVEL`); **free** (1) `FREE_EASE` (16) points away from all of them. Where it is free, the near land's
+  relief and its full detail run on under the road, and the corridor target is the first pass's
+  level plus that relief, so the second pass has relief to follow: it eases over knolls and
+  through hollows under the slope rule (a block per 3, cutting and filling by halves), and the
+  land beside it meets it as before (shoulders). Where it is held, nothing changed. Hills beside
+  the road still set nothing (v7's reason stands).
+- **Level where something meets the road.** Now that the road has steps, the second pass keeps it
+  level (`profile`'s `level` stretches, `shape::level_stretches`) through what stands on it (a
+  site its centre line crosses: a gate, a portal, the wrecked cart) and where an access road
+  leaves it (its points nearest the access road's cells on it, and three more either way), at
+  the ground's mean there as far as the landforms' levels allow, so neither sits on a step and
+  the access road leaves at the road's own level (an access road starting on a slab row failed
+  `access_roads_are_walkable`). The land round them keeps its relief: a junction on a knoll is
+  a level stretch on the knoll's top.
+- Measured (Lamplighter, seed 42; height changes along the road per 100 blocks / range in
+  blocks): Emberwick 0 / 0 → 8.9 / 4 (y 63 to 67), the orchard road 1.6 / 1 → 1.6 / 1 (the
+  land under it is nearly flat there at this seed, and the wrecked cart holds its end), the
+  Mirefen, the Underdelve and Gull's Tooth unchanged (held: the marsh's level, the tunnel, the
+  shore's level). Over seeds 0 to 19 and 42 (changes per 100 blocks, mean range): Emberwick 0.0, 0 →
+  5.2, 2.7 (at most 4); the orchard road 2.5, 1.5 → 5.2, 2.0 (at most 5); the others unchanged. Test: `the_road_follows_the_relief_of_a_plain_area` (a plain area at three
+  seeds: the road changes height at least half as often as the land 10 blocks either side of
+  it, and stays within 2 blocks of the land under it; on v8 it measured 0 changes).
+
 Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
 inside a mountain**, with carved rooms for what stands along it and side passages to the areas
 inside it; the mountain is raised over it so you can't see the dungeon from outside (section
@@ -307,7 +340,8 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    land, blended over 3 blocks either side of the seam, by per-edge weights
    that ease over area borders and wander more the farther from the road; the sea, deepening
    away from its shoreline;
-   wetlands at their level; the route corridor at the road's level. Everywhere a weak pull
+   wetlands at their level; the route corridor at the road's level (v9: plus the near land's
+   relief wherever nothing holds the road at a level, `shape::free_road`). Everywhere a weak pull
    toward the **ambient level** (a lower envelope of the road's level over about a hundred
    blocks, so a hill the road climbs over still stands above its surroundings) plus a gentle
    rise away from the road, so the road runs along a valley floor.
