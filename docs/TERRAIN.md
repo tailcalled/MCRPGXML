@@ -591,7 +591,7 @@ against vanilla's fluid rules (`rivers_fall_and_all_water_is_a_fixed_point`, als
 lamplighter map): every source held on five sides, every flowing block at the level its
 neighbours give it, none next to two sources on solid ground.
 
-**No freezing** (`version::climate`, `data/26.3/biome_temperatures.txt` from the data pack by
+**No freezing** (`version::climate`, `data/26.4/biome_temperatures.txt` from the data pack by
 `scripts/gen-registries.sh`): water freezes and snow settles where a biome's temperature is below
 0.15, and it drops by 0.05 per 40 blocks above y 80 (plus noise worth about 8 blocks;
 `frozen_ocean`'s `frozen` modifier freezes in patches regardless). Biome cells holding water get

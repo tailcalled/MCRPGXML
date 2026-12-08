@@ -1476,7 +1476,7 @@ impl<'a> Expander<'a> {
         if !RegistryKind::Block.contains(&base) {
             self.diags.push(
                 Diagnostic::error(e.span, format!("`{text}` is not a Minecraft block")).note(
-                    "blocks are 26.3 block ids, optionally with states: \"lantern[hanging=true]\"",
+                    "blocks are Minecraft block ids, optionally with states: \"lantern[hanging=true]\"",
                 ),
             );
             return None;

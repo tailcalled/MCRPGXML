@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn pack_files_have_the_26_3_layout() {
+    fn pack_files_have_the_datapack_layout() {
         let mut dp = Datapack::new("demo", "A demo");
         let mut load = Function::new();
         load.comment("Runs on load").cmd("say hi");
@@ -373,7 +373,10 @@ mod tests {
             .cmd("scoreboard players add #t t 1");
         dp.on_load(id("demo:load"));
         dp.on_tick(id("demo:tick"));
-        dp.add_structure(id("demo:hut"), Compound::new().with("DataVersion", 5023i32));
+        dp.add_structure(
+            id("demo:hut"),
+            Compound::new().with("DataVersion", crate::version::DATA_VERSION),
+        );
         let files = dp.render().unwrap();
         let paths: Vec<&str> = files.paths().collect();
         assert_eq!(

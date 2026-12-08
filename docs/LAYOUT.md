@@ -605,7 +605,7 @@ west, Minecraft's `CLOCKWISE_90` sense); a thing turned by `t` faces `t.dir("nor
   `shape`; stair shapes, door hinges and halves are relative to `facing` and stay), filling in
   the default of a property the source left out (a bare `chest` faces north, so turned half
   round it becomes `chest[facing=south]`). The property names and values come from the 26.3
-  data generator (`data/26.3/block_states.txt`, `scripts/gen-registries.sh`); a test fails if
+  data generator (`data/26.4/block_states.txt`, `scripts/gen-registries.sh`); a test fails if
   a block has a property with direction values that no rule covers, and every turned value is
   checked against the block's own list. Build blocks and marks move by `Turn::cell` inside the
   footprint, entities get the yaw of their front, and marker signs turn too.

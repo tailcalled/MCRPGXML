@@ -500,7 +500,7 @@ and only where an `ItemType` is expected; elsewhere `emerald` is an unknown name
 where it would work. A string literal where only an `ItemType` fits is an error ("write
 `emerald` without quotes", or a did-you-mean), so there is one way to write it. Block states (`lantern[hanging=true]`)
 are accepted and only the id before `[` is checked. The id lists are the real 26.3 registries
-(`data/26.3/`, from the server jar's data generator; regenerate with `scripts/gen-registries.sh`).
+(`data/26.4/`, from the server jar's data generator; regenerate with `scripts/gen-registries.sh`).
 
 **`place`** (the prelude's `place(what: Prop | Entity | Building | Record, at: Vec, ...) -> ref
 Element`) is allowed in `fn build` only, and gives `ref` of exactly what it was given (`place(<lamp/>,

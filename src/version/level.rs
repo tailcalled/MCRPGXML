@@ -1,4 +1,4 @@
-//! `level.dat`, `world_gen_settings.dat` and `game_rules.dat` for 26.3.
+//! `level.dat`, `world_gen_settings.dat` and `game_rules.dat` (26.4).
 //!
 //! Shapes are from research section 5 and files saved by the 26.3 server. Wall-clock fields
 //! (`Time`, `LastPlayed`) are 0 so output is deterministic.
@@ -157,7 +157,7 @@ mod tests {
     use crate::world::BlockPos;
 
     #[test]
-    fn level_dat_has_the_fields_26_3_reads() {
+    fn level_dat_has_the_fields_the_game_reads() {
         let s = LevelSettings::adventure("Demo", 1, BlockPos::new(1, 65, -2));
         let root = level_dat(&s, &["file/demo".to_string()]);
         let Some(Tag::Compound(data)) = root.get("Data") else {
@@ -189,6 +189,6 @@ mod tests {
         assert!(snbt.contains(r#""minecraft:advance_time":0b"#), "{snbt}");
         assert!(snbt.contains(r#""minecraft:fire_spread_radius_around_player":0"#));
         assert!(snbt.contains(r#""minecraft:spawn_mobs":0b"#), "{snbt}");
-        assert!(snbt.ends_with("DataVersion:5023}"));
+        assert!(snbt.ends_with(&format!("DataVersion:{DATA_VERSION}}}")));
     }
 }

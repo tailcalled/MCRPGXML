@@ -277,7 +277,10 @@ fn unknown_block_in_a_string_literal() {
     one_error(
         r#"inherit property palette.lamp: Block = "soul_lanter";"#,
         &[
-            "unknown block `soul_lanter`: not in the 26.3 `block` registry",
+            &format!(
+                "unknown block `soul_lanter`: not in the {} `block` registry",
+                crate::version::MC_VERSION
+            ),
             "did you mean `soul_lantern`?",
         ],
     );
@@ -971,7 +974,10 @@ fn a_string_where_an_item_type_is_expected_says_to_drop_the_quotes() {
     one_error(
         r#"component c() { <area/> fn f() { party.has("emerld"); } }"#,
         &[
-            "`emerld` is not in the 26.3 `item` registry",
+            &format!(
+                "`emerld` is not in the {} `item` registry",
+                crate::version::MC_VERSION
+            ),
             "did you mean `emerald`?",
         ],
     );

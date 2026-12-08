@@ -1,4 +1,4 @@
-# Default components of 26.3 items that give them a use (scripts/gen-registries.sh; do not edit).
+# Default components of 26.4 items that give them a use (scripts/gen-registries.sh; do not edit).
 # Format: item component component ... (without the minecraft: prefix)
 apple consumable food
 baked_potato consumable food
@@ -100,6 +100,7 @@ music_disc_chirp jukebox_playable
 music_disc_creator jukebox_playable
 music_disc_creator_music_box jukebox_playable
 music_disc_far jukebox_playable
+music_disc_flurry jukebox_playable
 music_disc_lava_chicken jukebox_playable
 music_disc_mall jukebox_playable
 music_disc_mellohi jukebox_playable

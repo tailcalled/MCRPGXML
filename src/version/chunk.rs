@@ -1,9 +1,11 @@
-//! Chunk NBT for 26.3: how the version-neutral world model is serialized.
+//! Chunk NBT for 26.4: how the version-neutral world model is serialized.
 //!
-//! Sources: research doc section 5 ([JAR `SerializableChunkData`], [SERVER] loads) and a chunk
-//! saved by the 26.3 server. Choices:
+//! Sources: research doc section 5 ([JAR `SerializableChunkData`], [SERVER] loads) and chunks
+//! saved by the 26.3 and 26.4 servers. Choices:
 //! - every section bottom to top is written (as vanilla does), untouched ones as plain air;
 //! - palette entries are `{id, properties?}` compounds (26.3 renamed `Name`/`Properties`);
+//! - biomes per block (26.4): the world model's 4x4x4 cells are written out to their blocks;
+//!   no `noise_biomes` (the game keeps those only for chunks still being generated) [JAR];
 //! - no light data, `isLightOn:0b`: the game lights the chunk on load [SERVER];
 //! - no `Heightmaps`: on load the game computes every heightmap the chunk status needs that is
 //!   missing from the file (`SerializableChunkData.read` -> `Heightmap.primeHeightmaps` for
@@ -11,20 +13,38 @@
 //! - no ticks, `PostProcessing`, `structures`: optional [SERVER].
 
 use crate::nbt::{Compound, Tag};
+use crate::world::BiomeId;
 use crate::world::grid::{BIOME_CELLS, Chunk, SECTION_VOLUME, Section, World};
 use crate::world::things::{BlockEntity, Entity, ItemStack, Offer, SignSide};
 use crate::world::{BlockPos, ChunkPos, WorldError};
 
 use super::{DATA_VERSION, OVERWORLD_MIN_Y};
 
-/// Root key of the chunk status; becomes `status` in 26.4.
-const STATUS_KEY: &str = "Status";
+/// Root key of the chunk status (`Status` until 26.3) [JAR 26.4 `SerializableChunkData`].
+const STATUS_KEY: &str = "status";
 const STATUS_FULL: &str = "minecraft:full";
 /// Block state palette keys (26.3; `Name`/`Properties` until 26.2).
 const PALETTE_ID: &str = "id";
 const PALETTE_PROPERTIES: &str = "properties";
-/// Block palettes use at least 4 bits per entry; biome palettes have no minimum (26.3).
+/// Block palettes use at least 4 bits per entry; biome palettes have no minimum (1 to 4 bits
+/// linear, 5 to 8 hashed, then global) [JAR 26.4 `Strategy.createForBiomes`].
 const MIN_BLOCK_BITS: u32 = 4;
+
+/// A section's biomes as the game stores them since 26.4: one per block, in the blocks' order
+/// (`y * 256 + z * 16 + x`) [JAR 26.4 `Strategy.createForBiomes`: 4 bits per axis, `getIndex`].
+/// The world model keeps a biome per 4x4x4 cell; each cell covers its 64 blocks. A section of
+/// one biome stays a single entry (a palette without `data`).
+fn block_biomes(cells: &[BiomeId; BIOME_CELLS]) -> Vec<BiomeId> {
+    if cells.iter().all(|&b| b == cells[0]) {
+        return vec![cells[0]];
+    }
+    (0..SECTION_VOLUME)
+        .map(|i| {
+            let (x, y, z) = (i & 15, i >> 8, (i >> 4) & 15);
+            cells[((y >> 2) << 4) | ((z >> 2) << 2) | (x >> 2)]
+        })
+        .collect()
+}
 
 /// Bits to index a palette of `len` entries: `ceil(log2(len))`, 0 for a single entry.
 fn index_bits(len: usize) -> u32 {
@@ -89,13 +109,12 @@ pub(crate) fn state_tag(state: &crate::world::BlockState) -> Tag {
 
 fn section_nbt(world: &World, y: i8, section: Option<&Section>) -> Compound {
     let air = [crate::world::BlockId::AIR; 1];
-    let default_biome = [crate::world::BiomeId(0); 1];
-    let (blocks, biomes): (&[_], &[_]) = match section {
-        Some(s) => (s.blocks(), s.biomes()),
-        None => (&air, &default_biome),
+    let (blocks, biomes): (&[_], Vec<BiomeId>) = match section {
+        Some(s) => (s.blocks(), block_biomes(s.biomes())),
+        None => (&air, vec![BiomeId(0)]),
     };
     debug_assert!(blocks.len() == 1 || blocks.len() == SECTION_VOLUME);
-    debug_assert!(biomes.len() == 1 || biomes.len() == BIOME_CELLS);
+    debug_assert!(biomes.len() == 1 || biomes.len() == SECTION_VOLUME);
     Compound::new()
         .with("Y", y)
         .with(
@@ -104,7 +123,7 @@ fn section_nbt(world: &World, y: i8, section: Option<&Section>) -> Compound {
         )
         .with(
             "biomes",
-            paletted(biomes, 0, |b| Tag::from(world.biome_name(b))),
+            paletted(&biomes, 0, |b| Tag::from(world.biome_name(b))),
         )
 }
 
@@ -235,12 +254,13 @@ fn item_data(item: &ItemStack) -> Option<Compound> {
 
 /// How a usable item is used (minecraft-tech.md §22): consumed at once, with no animation,
 /// sound or particles, which fires `minecraft:consume_item` [JAR `Consumable`:
-/// `consume_seconds`, `animation`, `sound`, `has_consume_particles`].
+/// `consume_seconds`, `animation`, `sound`, `has_consume_particles`]. No `sound` means none:
+/// since 26.4 it is an optional field without a default [JAR 26.4 `Consumable.CODEC`,
+/// `emitParticlesAndSounds`] (26.3 needed `minecraft:intentionally_empty`, which 26.4 removed).
 fn instant_consumable() -> Compound {
     Compound::new()
         .with("consume_seconds", 0.0f32)
         .with("animation", "none")
-        .with("sound", "minecraft:intentionally_empty")
         .with("has_consume_particles", false)
 }
 
@@ -350,9 +370,9 @@ pub const CONSUME_COMPONENTS: [&str; 3] = ["consumable", "food", "use_remainder"
 /// (an elytra glides only while worn) [JAR `DataComponents`].
 pub const EQUIP_COMPONENTS: [&str; 2] = ["equippable", "glider"];
 
-/// The 26.3 items whose default components give them a use, with those components, from the
+/// The 26.4 items whose default components give them a use, with those components, from the
 /// data generator's item component reports (`scripts/gen-registries.sh`).
-const ITEM_USES: &str = include_str!("../../data/26.3/item_uses.txt");
+const ITEM_USES: &str = version_data!("item_uses.txt");
 
 /// The default components that make using item `id` (`minecraft:honey_bottle`) do something:
 /// drink, eat, equip, glide, block, play, charge ([`ITEM_USES`]). Behaviour built into an
@@ -391,12 +411,12 @@ pub fn block_entity_slots(block_id: &str) -> Option<u8> {
 }
 
 /// The block entity type of a block that needs one but holds nothing we write (beds, bells,
-/// campfires, lecterns, furnaces, banners...): [`BlockEntity::Plain`]. Type ids from the 26.3
+/// campfires, lecterns, furnaces, banners...): [`BlockEntity::Plain`]. Type ids from the 26.4
 /// `block_entity_type` registry (UNVERIFIED in-game for each block; the smoke test loads them).
 ///
 /// Beds have no block entity in 26.3 (the registry has no `bed`; the server rejects one), so
 /// they are plain blocks. Every type returned here is checked against the generated registry
-/// list (`data/26.3/block_entities.txt`) by a test.
+/// list (`data/26.4/block_entities.txt`) by a test.
 pub fn plain_block_entity(block_id: &str) -> Option<&'static str> {
     let name = block_id.strip_prefix("minecraft:").unwrap_or(block_id);
     let name = name.split('[').next().unwrap_or(name);
@@ -415,11 +435,11 @@ pub fn plain_block_entity(block_id: &str) -> Option<&'static str> {
     })
 }
 
-/// The 26.3 `block_entity_type` registry (without the namespace), from the server jar's data
+/// The 26.4 `block_entity_type` registry (without the namespace), from the server jar's data
 /// generator (`scripts/gen-registries.sh`).
-const BLOCK_ENTITY_TYPES: &str = include_str!("../../data/26.3/block_entities.txt");
+const BLOCK_ENTITY_TYPES: &str = version_data!("block_entities.txt");
 
-/// Whether `id` (`minecraft:bell`) is a 26.3 block entity type.
+/// Whether `id` (`minecraft:bell`) is a 26.4 block entity type.
 pub fn is_block_entity_type(id: &str) -> bool {
     let name = id.strip_prefix("minecraft:").unwrap_or(id);
     BLOCK_ENTITY_TYPES.lines().any(|l| l == name)
@@ -836,12 +856,12 @@ pub fn sign_sides(lines: &[Vec<crate::syntax::rich::Rich>]) -> Compound {
 /// A villager's experience points (save key) [JAR `Villager`].
 const VILLAGER_XP: &str = "Xp";
 
-/// Every villager type (`VillagerData.type`) in 26.3 [JAR `VillagerType`].
+/// Every villager type (`VillagerData.type`) in 26.4 [JAR `VillagerType`, 26.3 and 26.4].
 pub const VILLAGER_TYPES: [&str; 7] = [
     "desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga",
 ];
 
-/// Every villager profession in 26.3 [JAR `VillagerProfession`].
+/// Every villager profession in 26.4 [JAR `VillagerProfession`, 26.3 and 26.4].
 pub const VILLAGER_PROFESSIONS: [&str; 15] = [
     "none",
     "armorer",
@@ -958,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn every_block_entity_type_we_write_exists_in_26_3() {
+    fn every_block_entity_type_we_write_exists() {
         // Plain block entities and containers/signs: every type id must be in the registry
         // (a wrong guess makes the server skip the block entity with an error, as beds did).
         let plain = [
@@ -978,7 +998,8 @@ mod tests {
             let t = plain_block_entity(b).unwrap_or_else(|| panic!("{b} has no plain type"));
             assert!(
                 is_block_entity_type(t),
-                "{b} -> {t} is not a 26.3 block entity type"
+                "{b} -> {t} is not a {} block entity type",
+                crate::version::MC_VERSION
             );
         }
         for b in [
@@ -996,7 +1017,8 @@ mod tests {
             let (t, _) = block_entity_type(&format!("minecraft:{b}")).unwrap();
             assert!(
                 is_block_entity_type(t),
-                "{b} -> {t} is not a 26.3 block entity type"
+                "{b} -> {t} is not a {} block entity type",
+                crate::version::MC_VERSION
             );
         }
         assert!(
@@ -1068,6 +1090,55 @@ mod tests {
         assert_eq!(data.len(), 256);
         assert_eq!(data[0], 1 << 4);
         assert!(data[1..].iter().all(|&l| l == 0));
+    }
+
+    #[test]
+    fn biomes_are_written_per_block() {
+        // One desert cell (x 4..7, y 0..3, z 0..3 of the section) in plains: 26.4 stores a
+        // biome per block, 1 bit for two entries, 64 per long, in the blocks' y-z-x order.
+        let mut w = World::new("plains");
+        let desert = w.biome("desert");
+        let base = w.min_y();
+        w.set_biome(BlockPos::new(5, base + 2, 1), desert).unwrap();
+        let chunk = w.chunk(ChunkPos { x: 0, z: 0 }).unwrap();
+        let s = section_nbt(&w, -4, chunk.sections()[0].as_deref());
+        let Some(Tag::Compound(b)) = s.get("biomes") else {
+            panic!()
+        };
+        assert_eq!(
+            b.get("palette"),
+            Some(&Tag::List(vec![
+                Tag::from("minecraft:plains"),
+                Tag::from("minecraft:desert")
+            ]))
+        );
+        let Some(Tag::LongArray(data)) = b.get("data") else {
+            panic!()
+        };
+        assert_eq!(data.len(), 64);
+        // A long holds rows z 0..3 of one layer y: bits 4..7 of every 16 are the desert.
+        let row = 0x00F0_00F0_00F0_00F0_i64;
+        for (i, &l) in data.iter().enumerate() {
+            let want = if i % 4 == 0 && i < 16 { row } else { 0 };
+            assert_eq!(l, want, "long {i}");
+        }
+    }
+
+    #[test]
+    fn one_biome_sections_have_no_biome_data() {
+        let mut w = World::new("plains");
+        let stone = w.block(&BlockState::new("stone"));
+        let base = w.min_y();
+        w.set_block(BlockPos::new(0, base, 0), stone).unwrap();
+        let chunk = w.chunk(ChunkPos { x: 0, z: 0 }).unwrap();
+        let s = section_nbt(&w, -4, chunk.sections()[0].as_deref());
+        let Some(Tag::Compound(b)) = s.get("biomes") else {
+            panic!()
+        };
+        assert_eq!(
+            Tag::from(b.clone()).to_snbt(),
+            r#"{palette:["minecraft:plains"]}"#
+        );
     }
 
     #[test]
@@ -1215,7 +1286,8 @@ mod tests {
             panic!()
         };
         assert_eq!(sections.len(), 24);
-        assert_eq!(c.get("Status"), Some(&Tag::from("minecraft:full")));
+        assert_eq!(c.get("status"), Some(&Tag::from("minecraft:full")));
+        assert!(c.get("Status").is_none());
         assert_eq!(c.get("yPos"), Some(&Tag::Int(-4)));
         assert!(c.get("Heightmaps").is_none());
     }

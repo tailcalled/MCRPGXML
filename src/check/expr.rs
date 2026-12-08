@@ -2062,7 +2062,10 @@ impl<'a> Checker<'a> {
                 if RegistryKind::Item.contains(&text) {
                     d = d.note(format!("write `{base}` without quotes"));
                 } else {
-                    d = d.note(format!("`{base}` is not in the 26.3 `item` registry"));
+                    d = d.note(format!(
+                        "`{base}` is not in the {} `item` registry",
+                        crate::version::MC_VERSION
+                    ));
                     if let Some(x) =
                         suggest::did_you_mean(&base, RegistryKind::Item.ids().iter().copied())
                     {
@@ -2130,8 +2133,9 @@ impl<'a> Checker<'a> {
                     let mut d = Diagnostic::error(
                         span,
                         format!(
-                            "unknown {} `{base}`: not in the 26.3 `{}` registry",
+                            "unknown {} `{base}`: not in the {} `{}` registry",
                             r.noun(),
+                            crate::version::MC_VERSION,
                             r.noun()
                         ),
                     );

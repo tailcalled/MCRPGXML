@@ -1590,7 +1590,7 @@ food is still eaten. On the item element (in an item component, its root item):
 consumable={false}>`): the stack removes the base's `consumable`, `food` and `use_remainder`;
 `equippable={false}` means it can't be worn: `equippable` and `glider`. Only components the
 base item has by default are removed; which item has which comes from the data generator
-(`data/26.3/item_uses.txt`, written by `scripts/gen-registries.sh` from its per-item component
+(`data/26.4/item_uses.txt`, written by `scripts/gen-registries.sh` from its per-item component
 reports, which also lists the uses no attribute switches off yet: `death_protection`,
 `jukebox_playable`, `instrument`, `blocks_attacks`, `kinetic_weapon`, `piercing_weapon`). In
 NBT a removed component is `"!minecraft:consumable":{}`, in an item argument
