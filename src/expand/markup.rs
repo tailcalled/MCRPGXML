@@ -33,12 +33,6 @@ use crate::syntax::ast::{self, AttrValue, Item, Member, Node};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 
-/// Most iterations one `{% for %}` may run.
-const MAX_LOOP: usize = 10_000;
-/// Most nested component instances (a guard against components placing each other).
-const MAX_DEPTH: usize = 64;
-/// Most nodes in one expansion.
-const MAX_INSTANCES: usize = 500_000;
 /// Most `extends` links followed from one style.
 const MAX_EXTENDS: usize = 32;
 
@@ -682,11 +676,12 @@ impl<'a> Expander<'a> {
                     i64::from(hi)
                 };
                 let n = (hi - i64::from(lo)).max(0) as usize;
-                if n > MAX_LOOP {
+                let max_loop = crate::limits::get(crate::limits::LOOP);
+                if n > max_loop {
                     self.error(
                         f.iter.span,
                         format!(
-                            "this `{{% for %}}` would run {n} times; at most {MAX_LOOP} are allowed"
+                            "this `{{% for %}}` would run {n} times; at most {max_loop} are allowed"
                         ),
                     );
                     return None;
@@ -705,11 +700,12 @@ impl<'a> Expander<'a> {
             // A placeholder: nothing is known to loop over.
             _ => return None,
         };
-        if items.len() > MAX_LOOP {
+        let max_loop = crate::limits::get(crate::limits::LOOP);
+        if items.len() > max_loop {
             self.error(
                 f.iter.span,
                 format!(
-                    "this `{{% for %}}` would run {} times; at most {MAX_LOOP} are allowed",
+                    "this `{{% for %}}` would run {} times; at most {max_loop} are allowed",
                     items.len()
                 ),
             );
@@ -841,12 +837,13 @@ impl<'a> Expander<'a> {
             TagTarget::Placeholder(n) => n.clone(),
             TagTarget::Error => return None,
         };
-        if self.count >= MAX_INSTANCES {
-            if self.count == MAX_INSTANCES {
+        let max_instances = crate::limits::get(crate::limits::INSTANCES);
+        if self.count >= max_instances {
+            if self.count == max_instances {
                 self.count += 1;
                 self.error(
                     el.span,
-                    format!("the map expands to more than {MAX_INSTANCES} elements; stopping here"),
+                    format!("the map expands to more than {max_instances} elements; stopping here"),
                 );
             }
             return None;
@@ -918,20 +915,13 @@ impl<'a> Expander<'a> {
                         }
                     }
                 }
-                AttrTarget::Layout | AttrTarget::Param(_) | AttrTarget::Placement(_) => {
+                AttrTarget::Param(_) | AttrTarget::Placement(_) => {
                     let (v, span) = self.attr_val(a, env);
                     let picks = self.take_picks();
                     let role = match target {
-                        AttrTarget::Layout => Role::Layout,
                         AttrTarget::Param(_) => Role::Param,
                         _ => Role::Placement,
                     };
-                    if role == Role::Layout
-                        && let Val::V(Value::Runtime(r)) = &v
-                    {
-                        self.runtime_error(a.span, "`layout`", r);
-                        continue;
-                    }
                     if role == Role::Param && matches!(info.target, TagTarget::Component(_)) {
                         let src = self.user_src(a, env).or(Some(span));
                         given.insert(
@@ -1534,11 +1524,12 @@ impl<'a> Expander<'a> {
         }
         self.script_items(decl, &cenv, &path, &props, &mut inst);
         if let Some(root) = &decl.markup {
-            if self.depth >= MAX_DEPTH {
+            let max_depth = crate::limits::get(crate::limits::NESTING);
+            if self.depth >= max_depth {
                 self.diags.push(
                     Diagnostic::error(
                         span,
-                        format!("components are nested more than {MAX_DEPTH} deep here"),
+                        format!("components are nested more than {max_depth} deep here"),
                     )
                     .note("do two components place each other?"),
                 );

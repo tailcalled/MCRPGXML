@@ -54,8 +54,18 @@ native type Vec;        // an offset in blocks, known when the map is compiled: 
 // Where a thing stands, seen along its parent's road (`side=`): beside it, on it (`center`; `on`
 // is a keyword), or across it; `front` and `back` place a building's wing.
 enum Side { left, right, center, across, front, back }
-// How a container arranges its children (`layout=`; see "Layout words").
-enum Layout { route, cluster, building, floor, room, stack, contents, grid, scatter, overlay }
+// How a `<group>` arranges its children (`layout=`; see "Layout words"). `contents`: not at
+// all, they join the parent's layout. `overlay` is for a build's markup group: each child gets
+// the build's whole space (a component passes its `layout` on to that group).
+enum Layout { contents, route, room, stack, grid, scatter, overlay }
+// How an `<area>` lays out what is in it: along its road (`route`), or round a square with
+// streets (`cluster`, as std's `<village>`).
+enum AreaLayout { route, cluster }
+// A villager's job (`<villager profession="librarian">`).
+enum Profession { none, armorer, butcher, cartographer, cleric, farmer, fisherman, fletcher,
+                  leatherworker, librarian, mason, nitwit, shepherd, toolsmith, weaponsmith }
+// The colour of an entity's boss bar (`bossbar="red"`).
+enum BarColour { pink, blue, red, green, yellow, purple, white }
 // Who gets items: `each` player one of their own, or `one` item for one player.
 enum Share { each, one }
 // The world's difficulty (`<map difficulty=...>`).
@@ -97,8 +107,9 @@ enum RoadSide { left, right, both, alternate }
 enum Blocked { drop, override, error }
 
 // ===================== Placement properties =====================
-// Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
-// `slot`, `style`, `layout` and `on:*` are fixed attributes handled by the checker itself.
+// Allowed on every element that stands in the world (not on items, drops, trades, lore, pages,
+// records, road designs or the map), read by the parent's layout or by the compiler. `ref`, `id`,
+// `slot`, `style` and `on:*` are fixed attributes handled by the checker itself.
 native placement side: Side;
 native placement at: text;
 native placement facing: text;
@@ -167,12 +178,12 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
 // as std's `<village>`). `underground`: the road runs through a tunnel inside a mountain, and
 // what stands along it gets carved space; `walls`: an enclosure round it.
 // `length`: how many blocks of road it takes (without it, as many as what is in it needs).
-native component area(length: int? = none,
+native component area(layout: AreaLayout = AreaLayout.route, length: int? = none,
                       walls: Enclosure = Enclosure.open, underground: bool = false,
                       children: [Region | Building | Prop | Entity | Turn] = []) -> Area;
 // The route turns here: everything after it heads the new way.
-// `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on
-// the block grid); or `align`, which turns until the road lines up with the block grid (to
+// `dir` and `angle`, or a signed `angle` alone (degrees, negative: left; any angle: the road
+// runs diagonally, buildings beside it stay on the block grid); or `align`, which turns until the road lines up with the block grid (to
 // the nearest of north, east, south and west, or the next one left or right; already lined
 // up, it does nothing). The road curves round naturally.
 native component turn(dir: TurnDir? = none, angle: int = 90, align: Snap? = none) -> Turn;
@@ -216,7 +227,8 @@ native component stilts(height: int = 3, children: [Building]) -> Building;
 // `size` with `layout="room"`: a fixed space (a cart's bed); what doesn't fit is an error.
 // `spacing` and `jitter` with `layout="grid"`: the free blocks between the cells, and how far
 // each child may stand off its place in its cell (`jitter` in an `overlay`'s grid too).
-native component group(size: Size? = none, spacing: int = 1, jitter: int = 0,
+native component group(layout: Layout = Layout.contents, size: Size? = none,
+                       spacing: int = 1, jitter: int = 0,
                        children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
 // (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room);
@@ -295,11 +307,11 @@ native component shallows(depth: int = 1, size: Size? = none,
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 // An item's `count` is its stack size. One that is there only sometimes is `{% if
 // chance(0.2) %}<trident/>{% endif %}`. Several of a block: write several, or a `{% for %}`.
-// `on` (a lever) and `open` (doors, trapdoors, fence gates) are the block's own state: how it
+// `powered` (a lever) and `open` (doors, trapdoors, fence gates) are the block's own state: how it
 // starts, or a value it follows.
 // `locked`: a container nobody can open until a script unlocks it. (`loot` isn't implemented.)
 native vanilla block(locked: bool = false, loot: text? = none,
-                     on: bool = false, open: bool = false,
+                     powered: bool = false, open: bool = false,
                      children: [Item] = []) -> Prop;
 // An item: `count` of it in one stack, under its own `name` (and `<lore>` lines) if given.
 native vanilla item(count: int = 1, name: text? = none,
@@ -327,9 +339,9 @@ native vanilla entity(name: text? = none, max_health: int? = none,
                       // `tick`: how often its `tick` handlers run.
                       effects: [Effect] = [], tick: duration? = none,
                       // A villager's job; a cat's (or another mob's) variant; sitting (a pet).
-                      profession: text? = none, variant: text? = none, sitting: bool = false,
-                      // A boss bar of this colour (pink, blue, red, green, yellow, purple, white).
-                      bossbar: text? = none,
+                      profession: Profession? = none, variant: text? = none, sitting: bool = false,
+                      // A boss bar of this colour.
+                      bossbar: BarColour? = none,
                       head: Item? = none, chest: Item? = none, legs: Item? = none,
                       feet: Item? = none, mainhand: Item? = none, offhand: Item? = none,
                       children: [Drop | Trade] = []) -> Entity;
@@ -456,8 +468,8 @@ native let Entity.room: ref Room;
 native let Player.room: ref Room?;
 
 // A block's own state as it is now, whoever changed it (a player, a script, the markup); a script
-// may assign it. A lever's `on`; a door's, a trapdoor's or a fence gate's `open`.
-native let Prop.on: bool;
+// may assign it. A lever's `powered`; a door's, a trapdoor's or a fence gate's `open`.
+native let Prop.powered: bool;
 native let Prop.open: bool;
 // A container (`<chest locked>`) nobody can open, or open again.
 native fn Prop.lock();

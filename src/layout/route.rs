@@ -70,7 +70,7 @@ pub(super) fn is_turn(item: &Item<'_>) -> bool {
 }
 
 /// How far a `<turn>` turns (degrees, positive: right), from heading `h`: `dir` and `angle`
-/// (90 if left out), or `align` (to the block grid: `nearest`, or the next grid direction to
+/// (90 if left out), a signed `angle` alone (negative: left), or `align` (to the block grid: `nearest`, or the next grid direction to
 /// the `left` or `right`; nothing when already on the grid).
 pub(super) fn turn_delta(m: &Measurer<'_>, inst: &Instance, h: Heading) -> f64 {
     if let Some(a) = m.attrs.text(inst, "align") {
@@ -89,7 +89,8 @@ pub(super) fn turn_delta(m: &Measurer<'_>, inst: &Instance, h: Heading) -> f64 {
     match m.attrs.text(inst, "dir").as_deref() {
         Some("left") => -angle,
         Some("right") => angle,
-        _ => 0.0,
+        // A signed angle without `dir` (user, 2026-12-07).
+        _ => angle,
     }
 }
 

@@ -1,8 +1,7 @@
 //! The layout tables in docs/LANGUAGE.md §8 and docs/LAYOUT.md say which layout each element
 //! has by default; these tests read them against the code ([`default_layout`] and the
-//! checker's [`native_layouts`]) so they can't drift again.
+//! prelude's `layout` params) so they can't drift again.
 
-use super::markup::native_layouts;
 use crate::layout::spots::default_layout;
 
 const LANGUAGE: &str = include_str!("../../docs/LANGUAGE.md");
@@ -64,14 +63,31 @@ fn natives() -> Vec<&'static str> {
         .collect()
 }
 
-/// The layouts the `Layout` enum (what `layout=` takes) lists.
-fn layout_enum() -> Vec<&'static str> {
+/// The variants of the prelude's enum `name`.
+fn enum_variants(name: &str) -> Vec<&'static str> {
     let line = PRELUDE
         .lines()
-        .find(|l| l.starts_with("enum Layout "))
-        .expect("enum Layout in the prelude");
+        .find(|l| l.starts_with(&format!("enum {name} ")))
+        .unwrap_or_else(|| panic!("enum {name} in the prelude"));
     let inner = line.split('{').nth(1).unwrap().split('}').next().unwrap();
     inner.split(',').map(str::trim).collect()
+}
+
+/// The words `layout=` takes anywhere: the `Layout` and `AreaLayout` enums.
+fn layout_enum() -> Vec<&'static str> {
+    let mut v = enum_variants("Layout");
+    v.extend(enum_variants("AreaLayout"));
+    v
+}
+
+/// The layouts native `tag` takes as its `layout` param (`None`: it has no such param).
+fn native_layouts(tag: &str) -> Option<Vec<&'static str>> {
+    let start = PRELUDE.find(&format!("native component {tag}("))?;
+    let decl = &PRELUDE[start..];
+    let decl = &decl[..decl.find(" -> ").unwrap_or(decl.len())];
+    let ty = decl.split("layout: ").nth(1)?;
+    let ty = ty.split(|c: char| !c.is_ascii_alphanumeric()).next()?;
+    Some(enum_variants(ty))
 }
 
 /// `layout` is a default of `tag` in the code, and allowed there by the checker.
@@ -82,10 +98,10 @@ fn check_default(doc: &str, tag: &str, layout: &str) {
         "{doc} says `<{tag}>` defaults to `{layout}`; the code says `{}`",
         default_layout(tag)
     );
-    if let Some((allowed, _)) = native_layouts(tag) {
+    if let Some(allowed) = native_layouts(tag) {
         assert!(
             allowed.contains(&layout),
-            "`<{tag}>`'s default `{layout}` isn't allowed there by the checker: {allowed:?}"
+            "`<{tag}>`'s default `{layout}` isn't among its `layout` param's: {allowed:?}"
         );
     }
 }
@@ -117,14 +133,15 @@ fn language_layout_table_matches_the_code() {
     for row in &rows {
         assert_eq!(row.len(), 4, "row {row:?}");
         let layouts = code_spans(&row[0]);
+        let defaults = tags(&row[2]);
         for l in &layouts {
+            // A word no `layout` param takes is only what its elements do themselves.
             assert!(
-                names.contains(l),
-                "`{l}` isn't in the prelude's `enum Layout`"
+                names.contains(l) || defaults.iter().all(|t| native_layouts(t).is_none()),
+                "`{l}` isn't in the prelude's `Layout` or `AreaLayout`"
             );
             documented.push(l.to_string());
         }
-        let defaults = tags(&row[2]);
         assert!(
             defaults.is_empty() || layouts.len() == 1,
             "a row naming several layouts can't be a default: {row:?}"
@@ -134,13 +151,14 @@ fn language_layout_table_matches_the_code() {
             listed.push(t.to_string());
         }
         for t in tags(&row[3]) {
-            if let Some((allowed, _)) = native_layouts(t) {
-                for l in &layouts {
-                    assert!(
-                        allowed.contains(l),
-                        "LANGUAGE.md §8 allows `{l}` on `<{t}>`, the checker doesn't: {allowed:?}"
-                    );
-                }
+            let allowed = native_layouts(t).unwrap_or_else(|| {
+                panic!("LANGUAGE.md §8 allows `layout` on `<{t}>`, which has no such param")
+            });
+            for l in &layouts {
+                assert!(
+                    allowed.contains(l),
+                    "LANGUAGE.md §8 allows `{l}` on `<{t}>`, its param doesn't: {allowed:?}"
+                );
             }
         }
     }
@@ -148,7 +166,7 @@ fn language_layout_table_matches_the_code() {
     for l in names {
         assert!(
             documented.iter().any(|d| d == l),
-            "`enum Layout` has `{l}`, which the LANGUAGE.md §8 table doesn't describe"
+            "the prelude's layouts have `{l}`, which the LANGUAGE.md §8 table doesn't describe"
         );
     }
 }

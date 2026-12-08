@@ -25,12 +25,11 @@ use crate::world::{BlockEntity, BlockPos, BlockState, WorldError};
 
 /// A swap placing more blocks than this is a warning: a change of about 10k blocks in one tick
 /// is expected to be a visible hitch (tens of milliseconds; docs/research/rpg-runtime.md §4,
-/// unmeasured), though only the loaded chunks change at once.
+/// unmeasured), though only the loaded chunks change at once. One placing more than
+/// [`crate::limits::SWAP_BLOCKS`] is an error: ten times the hitch, and its templates take
+/// megabytes. Something that large is terrain shape or a whole area, which isn't reactive
+/// (LANGUAGE.md §9).
 pub const WARN_BLOCKS: usize = 10_000;
-/// A swap placing more blocks than this is an error: ten times the hitch, and its templates
-/// take megabytes. Something that large is terrain shape or a whole area, which isn't
-/// reactive (LANGUAGE.md §9).
-pub const MAX_BLOCKS: usize = 100_000;
 
 /// Blocks per part of [`SwapReport::looks`]: one `execute` with a chain of 1600 `if block`s
 /// overflows the server's stack while parsing (seen on the 26.3 server: `StackOverflowError`
@@ -311,7 +310,7 @@ impl SwapReport {
     }
 }
 
-/// The size budget: a warning for a swap over [`WARN_BLOCKS`], an error over [`MAX_BLOCKS`].
+/// The size budget: a warning for a swap over [`WARN_BLOCKS`], an error over the limit.
 pub fn budget(swaps: &[Swap]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for s in swaps {
@@ -324,12 +323,13 @@ pub fn budget(swaps: &[Swap]) -> Vec<Diagnostic> {
             "{n} blocks in {} chunk(s); only decor, light, water and blocks inside sites should depend on runtime state (LANGUAGE.md §9)",
             s.pieces().len()
         );
-        if n > MAX_BLOCKS {
+        let max_blocks = crate::limits::get(crate::limits::SWAP_BLOCKS);
+        if n > max_blocks {
             out.push(
                 Diagnostic::error(
                     s.span,
                     format!(
-                        "{what} changes {n} blocks when the state changes; at most {MAX_BLOCKS} can swap"
+                        "{what} changes {n} blocks when the state changes; at most {max_blocks} can swap"
                     ),
                 )
                 .note(note),
@@ -495,7 +495,7 @@ mod tests {
         let d = budget(std::slice::from_ref(&s));
         assert_eq!(d.len(), 1);
         assert!(!d[0].is_error());
-        s.positions = (0..MAX_BLOCKS as i32 + 1)
+        s.positions = (0..crate::limits::SWAP_BLOCKS.default as i32 + 1)
             .map(|i| BlockPos::new(i % 16, 70 + i / 256, (i / 16) % 16))
             .collect();
         let d = budget(&[s]);

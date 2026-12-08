@@ -219,7 +219,7 @@ const fn block_state(name: &'static str, native: &'static str) -> Field {
     }
 }
 
-/// Whether the prelude name `native` is a block's own state (`Prop.on`): scripts may assign it.
+/// Whether the prelude name `native` is a block's own state (`Prop.powered`): scripts may assign it.
 pub fn is_block_state(native: &str) -> bool {
     by_native(native).is_some_and(|f| f.write == Attr(Sink::Reapply(Reapply::BlockState)))
 }
@@ -288,7 +288,7 @@ pub const FIELDS: &[Field] = &[
     written(Block, "loot", Attr(Sink::Fixed(Fixed::Block))),
     // A block's own state (`version::moving` says which block has which): a player's hand, a
     // script or the markup changes it.
-    block_state("on", "Prop.on"),
+    block_state("powered", "Prop.powered"),
     block_state("open", "Prop.open"),
     written(
         Block,

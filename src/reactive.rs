@@ -167,7 +167,7 @@ pub struct Initial {
     pub index: Index,
     /// The elements with fields of their own (docs/SCRIPT.md, "Fields"): what each is, and the
     /// constant values written for its readable fields that start as written (an entity's
-    /// `health`, from its `max_health`); a block's `on` or `open` also when it follows a value.
+    /// `health`, from its `max_health`); a block's `powered` or `open` also when it follows a value.
     fielded: BTreeMap<Path, Owner>,
     written: BTreeMap<(Path, &'static str), Value>,
     /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
@@ -251,7 +251,7 @@ impl Initial {
     }
 
     /// [`Self::lookup`], following at most `depth` blocks whose state follows another's
-    /// (`<iron_trapdoor open={valve.on}/>`; two may follow each other).
+    /// (`<iron_trapdoor open={valve.powered}/>`; two may follow each other).
     fn lookup_in(&self, r: &Read, depth: usize) -> Option<Value> {
         match r {
             Read::State { owner, name } => {

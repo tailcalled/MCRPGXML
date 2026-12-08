@@ -117,7 +117,7 @@ fn a_read_the_runtime_cant_observe_is_an_error() {
     // In a `when`, and through a pure function.
     one_error(
         "state seen: int = 0;
-    when player?.holds(emerald) { seen += 1; }",
+    when player?.holds(emerald) == true { seen += 1; }",
         "",
         &["this value depends on `player.holds(...)` (switching the selected hotbar slot)"],
     );

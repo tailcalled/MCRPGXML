@@ -339,8 +339,8 @@ impl<'a> Checker<'a> {
     // ----- what a condition proves -----------------------------------------------------------
 
     /// The names a condition proves present when it holds, and when it doesn't:
-    /// `x != none`, `x == none`, `!`, `&&`, `||`, and a `bool?` read used as a condition
-    /// (`by.alive`, `player?.holds(x)`), which is only true when its base is there. What a side
+    /// `x != none`, `x == none`, `!`, `&&`, `||`, and a `bool?` read compared with a `bool`
+    /// (`by.alive == true`, `player?.holds(x) == false`), which is only equal when its base is there. What a side
     /// effect later in the condition may have changed isn't proved.
     pub(super) fn facts(&mut self, sc: &Scope, c: &Expr) -> (Vec<String>, Vec<String>) {
         let (t, f) = self.facts_in(sc, c);
@@ -364,6 +364,7 @@ impl<'a> Checker<'a> {
     fn facts_in(&self, sc: &Scope, c: &Expr) -> (Vec<String>, Vec<String>) {
         let file = sc.file;
         let none = |e: &Expr| matches!(e.kind, ExprKind::None);
+        let bool_lit = |e: &Expr| matches!(e.kind, ExprKind::Bool(_));
         match &c.kind {
             ExprKind::Paren(x) => self.facts_in(sc, x),
             ExprKind::Unary(UnOp::Not, x) => {
@@ -389,14 +390,20 @@ impl<'a> Checker<'a> {
                     (Vec::new(), names)
                 }
             }
-            _ if matches!(
-                self.tables[file.0 as usize].conversions.get(&c.id),
-                Some(super::Conversion::AbsentFalse)
-            ) =>
-            {
+            // `x?.y == true` (or `== false`): equal to a `bool`, so the chain ran.
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if bool_lit(a) || bool_lit(b) => {
+                let x = if bool_lit(a) { b } else { a };
+                if !self.tables[file.0 as usize].guarded.contains(&x.id) {
+                    return (Vec::new(), Vec::new());
+                }
                 let mut v = Vec::new();
-                self.guard_names(sc, c, &mut v);
-                (self.after_names(sc, v, c), Vec::new())
+                self.guard_names(sc, x, &mut v);
+                let v = self.after_names(sc, v, c);
+                if *op == BinOp::Eq {
+                    (v, Vec::new())
+                } else {
+                    (Vec::new(), v)
+                }
             }
             _ => (Vec::new(), Vec::new()),
         }

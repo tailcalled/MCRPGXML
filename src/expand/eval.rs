@@ -205,8 +205,6 @@ impl<'a> Expander<'a> {
             (Some(Conversion::IntToReal), Val::V(Value::Int(n))) => {
                 Val::V(Value::Real(Fixed::from_int(n)))
             }
-            // A `bool?` read as a condition (`if by.alive`): none is false.
-            (Some(Conversion::AbsentFalse), Val::V(Value::None)) => Val::V(Value::Bool(false)),
             (_, v) => v,
         }
     }
@@ -627,13 +625,14 @@ impl<'a> Expander<'a> {
                         }
                         _ => continue,
                     };
-                    if items.len() > super::interp::MAX_LOOP {
+                    let max_loop = crate::limits::get(crate::limits::LOOP);
+                    if items.len() > max_loop {
                         self.error(
                             f.iter.span,
                             format!(
                                 "this `{{% for %}}` would run {} times; at most {} are allowed",
                                 items.len(),
-                                super::interp::MAX_LOOP
+                                max_loop
                             ),
                         );
                         continue;

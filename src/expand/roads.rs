@@ -12,7 +12,7 @@ use super::eval::Val;
 use super::interp::{Place, mark_index};
 use super::markup::{Expander, Siblings};
 use super::value::Value;
-use super::{Instance, Kind, Path, Props, ROAD_SEG, Role};
+use super::{Instance, Kind, Path, Props, ROAD_SEG};
 use crate::roads::{Cell, Line};
 use crate::syntax::ast::Expr;
 use crate::syntax::diag::Diagnostic;
@@ -29,7 +29,7 @@ pub(super) fn has_road(inst: &Instance) -> bool {
         Kind::Native(n) if n == "group" => inst
             .attrs
             .iter()
-            .any(|a| a.role == Role::Layout && a.value.to_text() == "route"),
+            .any(|a| a.name == "layout" && a.value.to_text() == "route"),
         _ => false,
     }
 }

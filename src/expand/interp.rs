@@ -33,8 +33,9 @@
 //! whose runtime code writes its box, the build stage gives every runtime value its initial
 //! value instead.
 //!
-//! Every loop has a hard cap ([`MAX_LOOP`] iterations per loop, [`MAX_STEPS`] statements per
-//! run, [`MAX_CALL_DEPTH`] nested calls), and the box is bounded ([`BOX_LIMIT`]).
+//! Every loop has a hard cap ([`crate::limits::LOOP`] iterations per loop,
+//! [`crate::limits::STATEMENTS`] statements per run, [`crate::limits::CALL_DEPTH`] nested
+//! calls, [`crate::limits::BUILD_BLOCKS`] blocks), and the box is bounded ([`BOX_LIMIT`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -51,14 +52,6 @@ use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 use crate::version::registries::RegistryKind;
 
-/// Most iterations of one `for` or `while` loop.
-pub const MAX_LOOP: usize = 10_000;
-/// Most statements one `build` (or one compile-time function call) may execute.
-pub const MAX_STEPS: usize = 1_000_000;
-/// Most nested compile-time function calls.
-pub const MAX_CALL_DEPTH: usize = 32;
-/// Most blocks one box may hold.
-pub const MAX_BLOCKS: usize = 200_000;
 /// Box coordinates must lie within `-BOX_LIMIT..=BOX_LIMIT` on every axis.
 pub const BOX_LIMIT: i32 = 256;
 
@@ -559,11 +552,12 @@ impl<'a> Expander<'a> {
         span: Span,
     ) -> Option<Value> {
         let f = self.fn_decl(c, name)?;
-        if self.call_depth >= MAX_CALL_DEPTH {
+        let max_call_depth = crate::limits::get(crate::limits::CALL_DEPTH);
+        if self.call_depth >= max_call_depth {
             self.diags.push(
                 Diagnostic::error(
                     span,
-                    format!("compile-time calls are nested more than {MAX_CALL_DEPTH} deep here"),
+                    format!("compile-time calls are nested more than {max_call_depth} deep here"),
                 )
                 .note(format!("does `{name}` call itself without end?")),
             );
@@ -622,14 +616,15 @@ impl<'a> Expander<'a> {
         let mut flow = Flow::Next;
         for s in &b.stmts {
             run.steps += 1;
-            if run.steps > MAX_STEPS {
+            let max_steps = crate::limits::get(crate::limits::STATEMENTS);
+            if run.steps > max_steps {
                 let what = match run.mode {
                     Mode::Build { .. } => "`build`",
                     Mode::Fn => "this compile-time call",
                 };
                 self.error(
                     s.span,
-                    format!("{what} ran more than {MAX_STEPS} statements; is a loop endless?"),
+                    format!("{what} ran more than {max_steps} statements; is a loop endless?"),
                 );
                 flow = Flow::Abort;
                 break;
@@ -795,10 +790,11 @@ impl<'a> Expander<'a> {
                             i64::from(hi)
                         };
                         let n = (hi - i64::from(lo)).max(0);
-                        if n > MAX_LOOP as i64 {
+                        let max_loop = crate::limits::get(crate::limits::LOOP);
+                        if n > max_loop as i64 {
                             self.error(
                                 iter.span,
-                                format!("this `for` would run {n} times; the limit is {MAX_LOOP}"),
+                                format!("this `for` would run {n} times; the limit is {max_loop}"),
                             );
                             return Flow::Abort;
                         }
@@ -838,10 +834,11 @@ impl<'a> Expander<'a> {
                             break;
                         }
                     }
-                    if i >= MAX_LOOP {
+                    let max_loop = crate::limits::get(crate::limits::LOOP);
+                    if i >= max_loop {
                         self.error(
                             s.span,
-                            format!("this `while` ran {MAX_LOOP} times without its condition becoming false"),
+                            format!("this `while` ran {max_loop} times without its condition becoming false"),
                         );
                         flow = Flow::Abort;
                         break;
@@ -1087,11 +1084,12 @@ impl<'a> Expander<'a> {
                                 return Flow::Abort;
                             }
                         };
-                        if run.out.blocks.len() >= MAX_BLOCKS && !run.out.blocks.contains_key(&pos)
+                        let max_blocks = crate::limits::get(crate::limits::BUILD_BLOCKS);
+                        if run.out.blocks.len() >= max_blocks && !run.out.blocks.contains_key(&pos)
                         {
                             self.error(
                                 e.span,
-                                format!("`build` placed more than {MAX_BLOCKS} blocks"),
+                                format!("`build` placed more than {max_blocks} blocks"),
                             );
                             return Flow::Abort;
                         }
@@ -1304,11 +1302,12 @@ impl<'a> Expander<'a> {
             }
             _ => 0,
         };
-        if covers > MAX_BLOCKS {
+        let max_blocks = crate::limits::get(crate::limits::BUILD_BLOCKS);
+        if covers > max_blocks {
             self.error(
                 e.span,
                 format!(
-                    "`box.{}` of {covers} blocks, but a `build` places at most {MAX_BLOCKS}",
+                    "`box.{}` of {covers} blocks, but a `build` places at most {max_blocks}",
                     func.trim_start_matches("Box.")
                 ),
             );
@@ -1441,10 +1440,11 @@ impl<'a> Expander<'a> {
         }
         for (p, block) in b.map {
             let (p, block) = (place.pos(p), place.block(block));
-            if run.out.blocks.len() >= MAX_BLOCKS && !run.out.blocks.contains_key(&p) {
+            let max_blocks = crate::limits::get(crate::limits::BUILD_BLOCKS);
+            if run.out.blocks.len() >= max_blocks && !run.out.blocks.contains_key(&p) {
                 self.error(
                     e.span,
-                    format!("`build` placed more than {MAX_BLOCKS} blocks"),
+                    format!("`build` placed more than {max_blocks} blocks"),
                 );
                 return Flow::Abort;
             }

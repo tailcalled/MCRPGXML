@@ -13,6 +13,9 @@ use clap::{Parser, Subcommand};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Raise a limit whose hitting is an error: `--limit loop=20000` (repeatable).
+    #[arg(long = "limit", value_name = "NAME=N", global = true, long_help = rml::limits::help())]
+    limits: Vec<String>,
 }
 
 /// `--depth N` or `--depth all`.
@@ -189,6 +192,17 @@ fn write_attachments(diags: &[rml::syntax::diag::Diagnostic], out: &std::path::P
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let mut limits = Vec::new();
+    for l in &cli.limits {
+        match rml::limits::parse(l) {
+            Ok(v) => limits.push(v),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    rml::limits::set(limits);
     match cli.command {
         Command::Parse { file, dump } => {
             let prog = rml::syntax::load(&file);

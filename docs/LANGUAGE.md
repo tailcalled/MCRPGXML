@@ -60,13 +60,13 @@ element values inside expressions (`spawn_near(boss, <murk_shade/>)`).
 - **Keywords are fixed (reserved), not contextual**, but script and markup have separate sets:
   - **Script keywords** can never be used as identifiers in script (variables, params, functions,
     state, refs used from script): `import as component fn pub static state let if else for in while
-    return wait until fork parallel cutscene emit on bubble when test style extends enum inherit
-    property choose true false none exclusive queued restarting concurrent`. (`native` too, if the
-    prelude uses it.) One exception: after a `.`, `on` is a name (`valve.on`).
+    return wait until fork parallel cutscene emit on bubble when changes test style extends enum
+    inherit property choose true false none exclusive queued restarting concurrent`. (`native` too,
+    if the prelude uses it.) No exceptions (user, 2026-12-07): a lever's state is `powered`.
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
     `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
     `{% %}` (`for in if elif else endif endfor pick or endpick`, and `weight` in a pick) and the attribute names the compiler gives a fixed
-    meaning to (`ref id slot style layout` and the `on:` prefix), which no component may declare as params.
+    meaning to (`ref id slot style` and the `on:` prefix), which no component may declare as params.
   - A ref or param that script must name can't be a script keyword; the error says so and suggests a rename.
 - Strings are `"..."`, and **verbatim**: a string is exactly what is between its quotes (no
   whitespace collapsing). A string can't contain a line break; long text is written as
@@ -101,7 +101,7 @@ an error suggesting `?.`. A `?` after a call argument makes the whole call condi
 `heal(by?, 4)` runs only if `by` is there (a call that returns a value then gives an
 optional). `x ?? d` is `x`, or `d` when it is none: `by.health ?? 0`. After a check the value
 counts as present: `if by != none { by.wake(); }`, `if by == none { return; }`, and `if
-by.alive { ... }` (a `bool?` read as a condition counts none as false). A component's own param or
+by.alive == true { ... }` (a `bool?` is no condition: `== true` says that none counts as false). A component's own param or
 `state` can change under the code, so a check on one holds until the next side effect (a wait, an
 assignment, an `emit`, a call that isn't pure): `let m = n;` and check `m` to keep it longer. Passing an optional
 where it isn't accepted is an error listing the three ways: `x?`, `x ?? d`, or check it first.
@@ -482,19 +482,22 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 | Layout | Places children... | Default for | Also allowed on |
 |---|---|---|---|
 | `route` | in order along a winding path, each `side="left\|right\|center\|across"` | `<map>`, `<area>` | `<group>` |
-| `cluster` | around the first child (the square), biggest first, in rings when there are many, with a short street from it to the gate and a lane to every door | | `<area>` (the standard `<village>` is one) |
+| `cluster` | around the first child (the square), biggest first, in rings when there are many, with a short street from it to the gate and a lane to every door | | `<area>` (std's village is one) |
 | `building` | the building generator: its floors on top of each other (cellars below), stairs, wings, the shell | `<building>`, `<wing>` | |
 | `floor` | the floor's footprint divided into its rooms by `weight`, with inner walls and doors | `<floor>`, `<roof>` | |
 | `room` | at semantic spots: `at="wall\|corner\|center\|edge\|floor\|behind\|door"` | `<room>` | `<group>` (with `size`: a fixed space); a build whose markup is `<group layout="room">` (a paved place: a square, a plaza) |
 | `stack` | on top of each other, centred | | `<group>` |
 | `contents` | not at all: the children join the parent's layout | `<group>` | |
 | `grid`, `scatter` | on a (jittered) grid, or randomly with spacing | | `<group>` |
-| `overlay` | each child gets the whole footprint, avoiding what the earlier ones placed | | a component whose build's markup is `<group layout="room">` (`<fenced>`, `<patch>`) |
+| `overlay` | each child gets the whole footprint, avoiding what the earlier ones placed | | `<group>`: a build's markup group (`<fenced layout="overlay">` passes it on) |
 
 Elements not in the "Default for" column (props, landforms, `<spawner>`...) pack their children
-in rows; that isn't a layout you can name. `building` and `floor` are only valid on their own
-elements, and a native element takes only the layouts its layout code implements (an error
-names what is allowed). A test reads this table against the compiler's defaults.
+in rows; that isn't a layout you can name. `layout` is an ordinary enum param (user,
+2026-12-07): `<group>` takes a `Layout` (`contents route room stack grid scatter overlay`),
+`<area>` an `AreaLayout` (`route cluster`); a component may take one and pass it on (std's
+`<fenced>` gives its markup group `layout={layout}`). `building` and `floor` name what those
+elements do themselves; nothing else can choose them, and an element without a `layout` param
+taking one is an error. A test reads this table against the compiler's defaults and params.
 
 Different arrangements in one space are nested groups: in `dead_orchard`, a `<fenced>` overlays
 a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales.
@@ -518,7 +521,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   under it (docs/LAYOUT.md, "Decks").
 - **`<turn>`** changes the route's heading for everything after it, between the areas of a map
   or between the things along an area's road: `<turn dir="left"/>` (a quarter turn),
-  `<turn dir="right" angle={30}/>` (any angle: the road runs diagonally, buildings beside it
+  `<turn dir="right" angle={30}/>` (or `<turn angle={30}/>`: a signed angle, negative left) (any angle: the road runs diagonally, buildings beside it
   keep to the block grid), or `<turn align="nearest"/>` (`left`, `right`: turn until the road
   lines up with the block grid; already on it, nothing). The road curves round naturally. A
   route that runs into itself (or comes back within 10 blocks of itself) is an error naming
@@ -655,30 +658,30 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   The wayshrine's `lit` reaches the Mirefen; `bubble lit;` passes it on to the map.
 - **Slotted children belong to their author**: events from elements passed in as children bubble
   through the component that wrote them, not the one hosting the slot.
-- **Blocks with a state of their own**: a lever has `on`; a door, a trapdoor and a fence gate have `open`.
-  Written as an attribute it is how the block starts (`<lever on/>`, `<oak_door open/>`) or a value it
-  follows (`<iron_trapdoor open={valve.on}/>`). Read on a `ref` or `#id` it is how the block stands
-  now, whoever moved it, wherever state is read (`{% if valve.on %}`, `when gate.open { }`, scripts),
-  and a script may assign it (`valve.on = false;`). No copy of it is kept in a `state`:
+- **Blocks with a state of their own**: a lever has `powered`; a door, a trapdoor and a fence gate have `open`.
+  Written as an attribute it is how the block starts (`<lever powered/>`, `<oak_door open/>`) or a value it
+  follows (`<iron_trapdoor open={valve.powered}/>`). Read on a `ref` or `#id` it is how the block stands
+  now, whoever moved it, wherever state is read (`{% if valve.powered %}`, `when gate.open { }`, scripts),
+  and a script may assign it (`valve.powered = false;`). No copy of it is kept in a `state`:
 
   ```
   component sluice() {
       <area>
           <lever ref="valve"/>
-          <iron_trapdoor open={valve.on}/>
-          {% if valve.on %}<block:water/>{% endif %}
+          <iron_trapdoor open={valve.powered}/>
+          {% if valve.powered %}<block:water/>{% endif %}
       </area>
-      fn reset() { valve.on = false; }
+      fn reset() { valve.powered = false; }
   }
   ```
   - **The last one to change it wins**: the player's hand, a script, or the value it follows when that
     value changes. A player can open a wooden door that follows a value; iron ones open to no hand.
   - **`on:use` on a block that answers a hand** (a lever, a button, a bell, a door that opens by hand)
-    runs after the block did what it does: the lever has flipped, and `valve.on` says so; the button is
+    runs after the block did what it does: the lever has flipped, and `valve.powered` says so; the button is
     pressed for a moment; the bell swings and sounds. It is the block itself that is used, so a bell is
     struck only on a side it swings to, and not from above. The same goes for `on:use` on a component that is
     nothing but such a block. Anything else is used through a box over it, as before.
-  - A component rooted in such a block has its state (`<sluice_handle ref="h"/>`, `h.on`).
+  - A component rooted in such a block has its state (`<sluice_handle ref="h"/>`, `h.powered`).
   - There is no redstone: a lever moves what follows it, by name. (Vanilla still powers the blocks right
     beside a lever somebody flips: keep iron doors and lamps a block away, or let them follow it too.)
 - **Reactive attributes**: if an attribute expression reads runtime state
@@ -1466,7 +1469,7 @@ health (scripts damage and heal). A re-applied `max_health` keeps the share of h
   watched value changes, through the same sources (state, inventories, entity fields, regions,
   pure functions, `chance(level)` splits). `static when ... changes` works like `static when`;
   `player` is optional inside; an unobservable value is the usual error. The value must be kept
-  in a score: a number, true/false or an enum. `changes` is a word only in that place.
+  in a score: a number, true/false or an enum. `changes` is a keyword.
 - **On load** (decided here): the remembered value starts at the value's initial one (what the
   initial world shows), so the block runs on the first load only if the value already differs
   from it; a value with no initial value (a function call, a `when` in a `for` member) starts
@@ -1526,11 +1529,11 @@ side by side is no longer a silent default but a fourth policy, `concurrent`, be
   `exclusive` one would keep the NPC busy until that player answers.
 
 2026-12-04, **blocks with a state of their own** (user; **applied**, §9, docs/SCRIPT.md "Blocks with a state of their
-own"): a lever's `on`, the `open` of doors, trapdoors and fence gates: written as how it starts or as a value to follow,
+own"): a lever's `powered`, the `open` of doors, trapdoors and fence gates: written as how it starts or as a value to follow,
 read where state is read, assigned by scripts. `on:use` on a block that answers a hand is the click on the block itself,
 which still does what it does. No redstone.
-- Decided here: the member is an assignment (`valve.on = false;`), not a method, as it is state; last writer wins; a lever in
-  a reactive `{% if %}` comes back as it was left; `on` is a name after `.` though it is a keyword; a bell is struck on the
+- Decided here: the member is an assignment (`valve.powered = false;`), not a method, as it is state; last writer wins; a lever in
+  a reactive `{% if %}` comes back as it was left; a bell is struck on the
   sides it swings to only, as in vanilla; levers and buttons are fixed to the wall behind them, else to the floor; a
   door written as an element is two blocks high.
 

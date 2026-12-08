@@ -1287,13 +1287,9 @@ component named(label: text) { <villager ai={false} invulnerable name={label}/> 
 component hp(h: int) { <zombie max_health={h}/> }
 component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<trade><emerald slot="cost"/><bread slot="result"/></trade>{% endif %}</villager> }
 "#;
-    let cases: [(&str, &[&str]); 5] = [
-        (
-            "<lever on:use={g}/>",
-            &[
-                "`<emerald>` can't change once its stack is made; this value depends on runtime state: state `lit` of m",
-            ],
-        ),
+    // (A given item's param, `player.give(<gem shine={lit}/>)`, the checker finds now:
+    // check::tests, "a_state_value_reaching_a_given_item_through_a_param".)
+    let cases: [(&str, &[&str]); 4] = [
         (
             "<hp h={n}/>",
             &[
@@ -1316,11 +1312,7 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
         ),
     ];
     for (markup, needles) in cases {
-        let give = if markup.contains("lever") {
-            "player.give(<gem shine={lit}/>);"
-        } else {
-            ""
-        };
+        let give = "";
         let errs = expand_errors(&format!(
             "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; state r: real = 1.0; fn g() {{ {give} }} }}"
         ));

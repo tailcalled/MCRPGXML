@@ -232,7 +232,7 @@ where this file and the design disagree, the design wins and this file lists the
   (bare, `gloom`, or dotted, `palette.wall`) in its markup, members and handlers. A usable
   item's id hashes their values with its params (SCRIPT.md, "Which instance a stack came from").
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
-  `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
+  `bool`), the block like a handler in which `player`
   may be none. In `when value changes { }` the value is anything kept in a score: an `int`,
   `real`, `bool` or enum (an error otherwise: "`when ... changes` watches a number, a true/false
   or an enum value, found `text`"); both are reactive values (sources, below).
@@ -246,23 +246,22 @@ where this file and the design disagree, the design wins and this file lists the
 - **`error` / `warning`** (prelude `native fn error(message: text, at: Any = none, notes: [text]
   = [])`): `Any`, only in the prelude, takes any value. They run in expansion (EXPANSION.md,
   "Errors from library code"); called from runtime code they're unsupported there (a warning).
-- **Attributes**: fixed (`ref id slot style layout`, `on:`), then a param, then a placement
+- **Attributes**: fixed (`ref id slot style`, `on:`), then a param, then a placement
   property, then a declared inherited property, then (on a use of a component with `..rest`) a
   forwarded param. No component may declare a param named like a fixed attribute; a `ref`
   script must name can't be a script keyword. `style=` is accepted on every element (native,
   vanilla, component, `<group>`, placeholder); `style` is also a script keyword, so a param
   named `style` gets the parser's keyword error and the checker's fixed-attribute error.
 - **`length`** is a param of `<area>` (and of components that declare it or forward `..rest` to an area); anywhere else it is an error
-  saying how a component passes it on (user, 2026-12-03). The placements (`side`, `at`, `facing`, `weight`) fit any element here; one that no
-  layout reads is an error of the build (LAYOUT.md, "Placement attributes nothing reads").
-- **`layout=`** takes a prelude `Layout` (`route`, `cluster`, `building`, `floor`, `room`,
-  `stack`, `contents`, `grid`, `scatter`, `overlay`; an unknown name is the ordinary enum error).
-  A native element takes only the layouts its layout code implements (`native_layouts` in
-  `src/check/markup.rs`: `<map>` `route`; `<area>` `route`/`cluster`; `<building>`/`<wing>`
-  `building`; `<floor>`/`<roof>` `floor`; `<room>` `room`; props and landforms none), an error
-  listing what is allowed; `building` and `floor` anywhere but their own elements (a `<group>`,
-  a component) are an error naming those elements. The defaults are LANGUAGE.md §8's table,
-  which a test reads against the code (`check::layout_table_tests`).
+  saying how a component passes it on (user, 2026-12-03). The placements (`side`, `at`, `facing`, `weight`) fit any
+  element that stands in the world; on an element whose every kind is `Item`, `Drop`, `Trade`, `Lore`, `Page`, `Record`,
+  `Road` or `Map` they are an error saying why (user, 2026-12-07). One that no layout reads is an error of the build
+  (LAYOUT.md, "Placement attributes nothing reads").
+- **`layout`** is an ordinary enum param (user, 2026-12-07): `<group>`'s is a `Layout` (`contents route room stack
+  grid scatter overlay`), `<area>`'s an `AreaLayout` (`route cluster`); a component may declare one and pass it on
+  (std's `<fenced>`). On anything else it is an error ("`<map>` takes no `layout`") whose note says how to arrange
+  children otherwise or, on a component, how to take the param. The defaults are LANGUAGE.md §8's table, which a test
+  reads against the code and the prelude's params (`check::layout_table_tests`).
 - **Forwarding** (`..rest`, user decision 2026-11-29; `src/check/rest.rs`). After tags are
   resolved, every element with a `{..rest}` is found (any number, inside `{% for %}` too, user
   decision 2026-11-29 "forwarding follow-up"): of the component's own rest name, not on an
@@ -295,24 +294,31 @@ where this file and the design disagree, the design wins and this file lists the
 - **Events**: the custom events that can arrive at a component's markup are, for each component
   placed in it, that component's `emit`s plus what it `bubble`s (if that can arrive inside it).
   `on x(params)` must take a prefix of every `emit x(...)` that can arrive; `bubble x` must name
-  one that can. `on:x={f}` must name an event the element fires (built-ins on any element, plus
-  the placed component's outgoing events) and `f` must take: optionally the firing element (a
+  one that can. Events have no declarations (user, 2026-12-07): what a component sends is inferred from its `emit`s
+  and, transitively, what it `bubble`s (`Checker::sent_out`; `rmlc api` lists the same as "events it sends").
+  `on:x={f}` must name an event the element sends: the built-in events of its kind (`check::events::builtin_senders`:
+  `talk` on entities, places and props; `use` also on items; `enter`/`leave` on places and props; `spawn`, `hurt`,
+  `death`, `tick` on entities; `pickup` on what can hold a `<pickup>`; any of them on an unknown or plain `Element`),
+  plus the placed component's outgoing events. Otherwise: "`<zombie>` never sends `pickup`", with the events it does
+  send and why. `start` and `join` go to `on` members only. `f` must take: optionally the firing element (a
   first param it fits, never optional), then any prefix of the event's values, in order (user,
   2026-11-29). Built-in events send values too (`check::events::builtin_values`):
   `hurt(by: ref Entity?, amount: real)`, `death(by: ref Entity?)`, `join(first: bool)` (an `on join`
   member: the player joins, the first time or again); the others none. An `on hurt` member
-  takes an element param, then the same values. A mismatch says what the event sends
+  takes an element param, then the same values. An `on talk` (`use`, `enter`, `leave`, `spawn`, `hurt`, `death`,
+  `tick`) member is an error, as is `bubble` of one: those events run only what is bound on their element (user,
+  2026-12-07: no silent no-ops); `pickup` goes outward like an `emit`. A mismatch says what the event sends
   ("then any of `death`'s values from the start, in order: (by: ref Entity?)"). A member's element
   param must fit **every element the event can come from** (`Checker::builtin_firers`): each
   element of the component's markup with an `on:talk` binding (where the event fires before
   it bubbles out), each `<pickup>` for `pickup`, and what placed components pass on with
   `bubble talk;` (`on talk(p: ref Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
   that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
-- **A block's own state** (`on`, `open`; `src/check/block_state.rs`): an attribute of every vanilla block's signature and a
+- **A block's own state** (`powered`, `open`; `src/check/block_state.rs`): an attribute of every vanilla block's signature and a
   member of `Prop`, but an error on a block that hasn't got it, by the version layer's table ("`<chest>` has no `open`:
   doors, trapdoors and fence gates have it"), also through a `ref` to a known element or to a component rooted in a block. For
-  a `ref Prop` param the script compiler says so, per element (a warning; the statement is left out). Assigning one (`valve.on = false;`) is a side effect like an assignment to state: a function
-  doing it isn't pure, and it ends checks. `on` is a keyword except after `.` and as an attribute.
+  a `ref Prop` param the script compiler says so, per element (a warning; the statement is left out). Assigning one (`valve.powered = false;`) is a side effect like an assignment to state: a function
+  doing it isn't pure, and it ends checks. 
 - **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
   default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);
   a missing one is the ordinary missing-param error. `share` written on an item is an error
@@ -408,14 +414,13 @@ may be none.
   `let` with a type, operands of `<`/`+`, text interpolation, which no longer accepts an
   optional): `x ?? default` or checking first.
 - **Conditions** (`if`, `else if`, `while`, `wait until`, `choose` option conditions, both
-  sides of `&&`/`||`): a `bool`, or a `bool?` from a chain (`if by.alive`, `if
-  player?.holds(x)`), where none counts as false (recorded as `Conversion::AbsentFalse`). A
-  `bool?` variable or one under `!` is an error.
+  sides of `&&`/`||`): a `bool`. A `bool?` is an error (user, 2026-12-07), whose note offers
+  `x == true` (false when none) and `x != false` (true when none).
 - **Narrowing**: inside the region a condition proves, an optional name has its inner type.
   `x != none` proves `x` when true, `x == none` when false; `!` swaps; `a && b` proves both
   when true (and `b` is checked with `a`'s facts); `a || b` proves both sides' false facts when
-  false (and `b` is checked with `a`'s false facts); a `bool?` read used as a condition proves
-  its base names when true. An `if` chain narrows each branch by its condition and the failed
+  false (and `b` is checked with `a`'s false facts); a `bool?` read compared with a `bool`
+  (`by.alive == true`, `player?.holds(x) == false`) proves its base names when equal. An `if` chain narrows each branch by its condition and the failed
   ones before it, the `else` by all failed ones; after the `if`, the rest of the block is
   narrowed when the other paths leave: every branch ends in `return` and there is no `else`
   (`if by == none { return; }`), or a single branch whose `else` returns. `while c` narrows its
@@ -532,7 +537,7 @@ built-ins.
   layout, realize, items, entities, spawners and terrain read an attribute) and
   `Instance::slot_in` (a child filling a native's param with `slot=`) record
   (element, attribute) per thread; normal builds don't record. `children` counts as read
-  (layout and realize walk the tree); the fixed attributes (`ref id slot style layout on:`)
+  (layout and realize walk the tree); the fixed attributes (`ref id slot style on:`)
   aren't params. A param known to be unread is listed in `check::not_yet::NOT_YET` with why and
   a BACKLOG item; writing one is a warning at each use ("`locked` isn't implemented yet; it has
   no effect", the note naming the BACKLOG item; also where a `..rest` forwards it), and the test

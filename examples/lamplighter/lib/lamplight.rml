@@ -338,7 +338,7 @@ component valve_wheel() -> Prop {
     }
 
     fn pull() {
-        handle.on = true;
+        handle.powered = true;
         emit spun;
     }
 }

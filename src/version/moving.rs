@@ -1,6 +1,6 @@
 //! Blocks with a state of their own that players see move (docs/SCRIPT.md, "Blocks with a state of
 //! their own"): the one table saying which block has which state, as a field of the language
-//! (`valve.on`, `hatch.open`), and which blocks answer a hand.
+//! (`valve.powered`, `hatch.open`), and which blocks answer a hand.
 //!
 //! [JAR, 26.3, read with `javap`]
 //! - `LeverBlock.useWithoutItem`, `ButtonBlock.useWithoutItem`, `BellBlock.useWithoutItem` and the
@@ -32,8 +32,8 @@ pub struct Moving {
     pub turns: bool,
 }
 
-const ON: Moving = Moving {
-    field: "on",
+const POWERED: Moving = Moving {
+    field: "powered",
     property: "powered",
     by_hand: true,
     turns: false,
@@ -55,13 +55,13 @@ const GATE: Moving = Moving {
 
 /// What has each field, in words, for errors.
 pub const WHO: [(&str, &str); 2] = [
-    ("on", "a lever"),
     ("open", "doors, trapdoors and fence gates"),
+    ("powered", "a lever"),
 ];
 
 /// The table. The first row whose name is the id, or (from a `_` on) its end.
 const TABLE: [(&str, Option<Moving>); 8] = [
-    ("lever", Some(ON)),
+    ("lever", Some(POWERED)),
     ("iron_door", Some(IRON)),
     ("iron_trapdoor", Some(IRON)),
     ("_door", Some(OPEN)),
@@ -177,7 +177,7 @@ mod tests {
             );
             assert_eq!(m.turns, id.ends_with("_fence_gate"));
         }
-        assert_eq!(fields["on"], 1);
+        assert_eq!(fields["powered"], 1);
         assert!(fields["open"] > 50, "{fields:?}");
         assert_eq!(
             WHO.map(|(f, _)| f).to_vec(),

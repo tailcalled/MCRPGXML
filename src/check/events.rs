@@ -54,6 +54,40 @@ pub enum BuiltinValue {
     Bool,
 }
 
+/// The kinds whose elements send a built-in element event (user, 2026-12-07: a handler for an
+/// event its element never sends is an error). `pickup` goes outward from a `<pickup>` through
+/// what holds it; `use` on an item is a right-click with it in hand.
+fn builtin_senders(event: &str) -> &'static [&'static str] {
+    const PLACES: [&str; 5] = ["Region", "Building", "Floor", "Room", "Prop"];
+    match event {
+        "talk" => &["Entity", "Region", "Building", "Floor", "Room", "Prop"],
+        "use" => &[
+            "Entity", "Region", "Building", "Floor", "Room", "Prop", "Item",
+        ],
+        "enter" | "leave" => &PLACES,
+        "pickup" => &["Region", "Building", "Floor", "Room", "Prop", "Map"],
+        "spawn" | "hurt" | "death" | "tick" => &["Entity"],
+        _ => &[],
+    }
+}
+
+/// Why an element doesn't send a built-in event, for the error.
+fn builtin_why(event: &str) -> Option<&'static str> {
+    Some(match event {
+        "talk" | "use" => {
+            "`talk` and `use` are a right-click on something in the world (`use` also on an item component's root item, held)"
+        }
+        "enter" | "leave" => {
+            "`enter` and `leave` are a player coming into or leaving a place: an area, a room, a floor, a building or a prop's block"
+        }
+        "pickup" => "`pickup` comes from a `<pickup>`, and goes outward through what holds it",
+        "spawn" | "hurt" | "death" | "tick" => {
+            "`spawn`, `hurt`, `death` and `tick` are events of entities"
+        }
+        _ => return None,
+    })
+}
+
 fn is_builtin_event(e: &str) -> bool {
     ELEMENT_EVENTS.contains(&e) || BROADCAST_EVENTS.contains(&e)
 }
@@ -209,10 +243,30 @@ impl<'a> Checker<'a> {
         }
         let mut firer_memo = BTreeMap::new();
         for &c in &comps {
+            let sent = self.sent_out(c, &mut memo, &mut BTreeSet::new());
+            self.sends.insert(c, sent.into_keys().collect());
+        }
+        for &c in &comps {
             let arr = self.arriving(c, &mut memo, &mut BTreeSet::new());
             let firers = self.builtin_firers(c, &bound, &mut firer_memo, &mut BTreeSet::new());
             let comp = self.env.comp(c).clone();
             for on in &comp.ons {
+                // An element's own event runs only what is bound on the element (user,
+                // 2026-12-07: a member that is never called is an error). `pickup` goes outward.
+                if ELEMENT_EVENTS.contains(&on.event.as_str()) && on.event != "pickup" {
+                    self.error(
+                        Diagnostic::error(
+                            on.span,
+                            format!("`on {}` as a member never runs", on.event),
+                        )
+                        .note(format!(
+                            "`{0}` happens to one element and runs only what is bound there: `<lever on:{0}={{f}}/>`",
+                            on.event
+                        ))
+                        .note("members catch custom events (`emit`), `pickup`, and the broadcasts `start` and `join`"),
+                    );
+                    continue;
+                }
                 if is_builtin_event(&on.event) {
                     let values = self.builtin_tys(&on.event);
                     // The element param: every element the event can come from must fit it
@@ -304,6 +358,13 @@ impl<'a> Checker<'a> {
                 }
             }
             for (b, span) in &comp.bubbles {
+                if ELEMENT_EVENTS.contains(&b.as_str()) && b != "pickup" {
+                    self.error(
+                        Diagnostic::error(*span, format!("`bubble {b}` does nothing"))
+                            .note(format!("`{b}` happens to one element and runs only what is bound there; only custom events and `pickup` go outward")),
+                    );
+                    continue;
+                }
                 if !arr.contains_key(b) && !is_builtin_event(b) {
                     let known: Vec<String> = arr.keys().cloned().collect();
                     let mut d = Diagnostic::error(
@@ -377,6 +438,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The built-in element events an element of type `t` may send: those of any of its kinds
+    /// (every one for an unknown type or a plain `Element`).
+    fn builtin_events_of(&self, t: &Ty) -> Vec<&'static str> {
+        let alts = t.alternatives();
+        let generic = self.env.kind_id("Element");
+        let any = alts.is_empty()
+            || alts.iter().any(|a| match a {
+                Ty::Elem(e) => Some(e.kind) == generic,
+                _ => true,
+            });
+        ELEMENT_EVENTS
+            .iter()
+            .copied()
+            .filter(|ev| {
+                any || alts.iter().any(|a| {
+                    matches!(a, Ty::Elem(e) if builtin_senders(ev).iter().any(|k| {
+                        self.env.kind_id(k).is_some_and(|k| self.env.kind_tree.is_sub(e.kind, k))
+                    }))
+                })
+            })
+            .collect()
+    }
+
     /// The types of a built-in event's values.
     fn builtin_tys(&self, event: &str) -> Vec<Ty> {
         let entity = self
@@ -435,37 +519,46 @@ impl<'a> Checker<'a> {
             h.element.target,
             TagTarget::Placeholder(_) | TagTarget::Error
         );
-        if !lenient && !is_builtin_event(&h.event) {
+        if !lenient {
             let sent = match h.element.target {
                 TagTarget::Component(d) => self.sent_out(d, memo, &mut BTreeSet::new()),
                 _ => Events::new(),
             };
-            match sent.get(&h.event) {
-                Some(s) => custom = Some(s.clone()),
-                None => {
-                    let known: Vec<String> = sent.keys().cloned().collect();
-                    let mut all = known.clone();
-                    all.extend(ELEMENT_EVENTS.iter().map(|s| s.to_string()));
-                    let mut d = Diagnostic::error(
-                        h.event_span,
-                        format!("`<{}>` never fires `{}`", h.tag, h.event),
-                    );
-                    if let Some(s) = suggest::did_you_mean(&h.event, all.iter().map(String::as_str))
-                    {
-                        d = d.note(s);
-                    }
+            let builtin = self.builtin_events_of(&h.element.ty);
+            let fires = if is_builtin_event(&h.event) {
+                builtin.contains(&h.event.as_str())
+            } else {
+                custom = sent.get(&h.event).cloned();
+                custom.is_some()
+            };
+            if !fires {
+                let mut known: Vec<String> = builtin.iter().map(|s| s.to_string()).collect();
+                known.extend(sent.keys().cloned());
+                let mut d = Diagnostic::error(
+                    h.event_span,
+                    format!("`<{}>` never sends `{}`", h.tag, h.event),
+                );
+                if BROADCAST_EVENTS.contains(&h.event.as_str()) {
                     d = d.note(format!(
-                        "events it can fire: the built-in {}{}",
-                        suggest::list(&ELEMENT_EVENTS.map(String::from), 10),
-                        if known.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", and {}", suggest::list(&known, 10))
-                        }
+                        "`{}` is sent to every component with an `on {}` member, not to an element",
+                        h.event, h.event
                     ));
-                    self.error(d);
-                    return;
+                } else if !known.contains(&h.event)
+                    && let Some(s) =
+                        suggest::did_you_mean(&h.event, known.iter().map(String::as_str))
+                {
+                    d = d.note(s);
                 }
+                d = d.note(if known.is_empty() {
+                    "it sends no events".to_string()
+                } else {
+                    format!("events it sends: {}", suggest::list(&known, 20))
+                });
+                if let Some(why) = builtin_why(&h.event) {
+                    d = d.note(why);
+                }
+                self.error(d);
+                return;
             }
         }
         self.tab(h.file).handlers.insert(
@@ -545,6 +638,35 @@ impl<'a> Checker<'a> {
                 self.written_ref(&q.ty)
             )
         })
+    }
+
+    /// The root file holds at most one map component (`build` also needs one; a library file
+    /// checked alone has none).
+    pub(super) fn check_one_map(&mut self) {
+        let maps: Vec<CompId> = self
+            .user_comps()
+            .into_iter()
+            .filter(|c| {
+                let comp = self.env.comp(*c);
+                comp.file == FileId(0)
+                    && comp.origin == Origin::User
+                    && self.env.is_kind(&comp.kind, "Map")
+            })
+            .collect();
+        if let [first, rest @ ..] = maps.as_slice() {
+            for c in rest {
+                let (name, span) = (self.env.comp(*c).name.clone(), self.env.comp(*c).span);
+                let first = self.env.comp(*first);
+                self.error(
+                    Diagnostic::error(
+                        span,
+                        format!("a second map component, `{name}`: a map has exactly one"),
+                    )
+                    .label(first.span, format!("`{}` is the map", first.name))
+                    .note("make the others areas (`<area>` at their root), or put them in files of their own"),
+                );
+            }
+        }
     }
 
     // ===================== #id placement =====================
@@ -637,7 +759,7 @@ impl<'a> Checker<'a> {
         ));
     }
 
-    /// `<turn>` takes `dir` (and `angle`) or `align`, not both.
+    /// `<turn>` takes `dir` (and `angle`), a signed `angle` alone, or `align`, not both.
     fn check_turn(&mut self, el: &ast::Element) {
         let has = |n: &str| el.attrs.iter().find(|a| a.name.text() == n).map(|a| a.span);
         let (dir, angle, align) = (has("dir"), has("angle"), has("align"));
@@ -649,10 +771,10 @@ impl<'a> Checker<'a> {
                         .note("`align=\"left|nearest|right\"` straightens the road onto the grid; `dir=\"left|right\" angle={...}` turns by an angle (90 if left out)"),
                 );
             }
-        } else if dir.is_none() {
+        } else if dir.is_none() && angle.is_none() {
             self.error(
-                Diagnostic::error(el.name.span, "`<turn>` needs a direction: `dir=\"left\"` or `dir=\"right\"` (with `angle`, 90 if left out), or `align`")
-                    .note("`<turn dir=\"left\"/>` turns a quarter left; `<turn dir=\"right\" angle={30}/>`; `<turn align=\"nearest\"/>` lines the road up with the block grid"),
+                Diagnostic::error(el.name.span, "`<turn>` needs a direction: `dir=\"left\"` or `dir=\"right\"` (with `angle`, 90 if left out), a signed `angle` (negative: left), or `align`")
+                    .note("`<turn dir=\"left\"/>` turns a quarter left; `<turn angle={30}/>` turns 30 degrees right, `<turn angle={-30}/>` left; `<turn align=\"nearest\"/>` lines the road up with the block grid"),
             );
         }
     }

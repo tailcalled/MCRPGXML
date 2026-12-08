@@ -346,20 +346,60 @@ fn join_keeps_one_component_and_unions_kinds() {
 fn a_built_in_event_handler_s_element_fits_what_fires_it() {
     let src = |param: &str| {
         format!(
-            "component m() {{\n    <map title=\"m\"><area><zombie on:talk={{f}}/></area></map>\n    fn f() {{ }}\n    on talk({param}) {{ }}\n}}"
+            "component m() {{\n    <map title=\"m\"><area><pickup><bread/></pickup></area></map>\n    on pickup({param}) {{ }}\n}}"
         )
     };
-    no_errors(&src("z: ref Entity"));
-    no_errors(&src("z: ref Element"));
+    no_errors(&src("p: ref Prop"));
+    no_errors(&src("p: ref Element"));
     no_errors(&src(""));
     one_error(
-        &src("p: ref Prop"),
+        &src("z: ref Entity"),
         &[
-            "`on talk` doesn't take these params",
-            "the element that fired it (here a `ref Entity`)",
+            "`on pickup` doesn't take these params",
+            "the element that fired it (here a `ref Prop`)",
         ],
     );
-    one_error(&src("z: Entity"), &["declare `z: ref Entity`"]);
+    one_error(&src("p: Prop"), &["declare `p: ref Prop`"]);
+}
+
+#[test]
+fn an_elements_own_event_as_a_member_or_a_bubble_is_an_error() {
+    // User, 2026-12-07: they would never run.
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><zombie on:talk={f}/></area></map>\n    fn f() { }\n    on talk { }\n}",
+        &[
+            "`on talk` as a member never runs",
+            "runs only what is bound there: `<lever on:talk={f}/>`",
+        ],
+    );
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><lever on:use={f}/></area></map>\n    fn f() { }\n    bubble use;\n}",
+        &["`bubble use` does nothing"],
+    );
+}
+
+#[test]
+fn a_built_in_event_is_bound_only_where_the_element_sends_it() {
+    // User, 2026-12-07: `on:pickup` on a zombie is an error.
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><zombie on:pickup={f}/></area></map>\n    fn f() { }\n}",
+        &[
+            "`<zombie>` never sends `pickup`",
+            "events it sends: `talk`, `use`, `spawn`, `hurt`, `death`, `tick`",
+            "`pickup` comes from a `<pickup>`",
+        ],
+    );
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><lever on:hurt={f}/></area></map>\n    fn f() { }\n}",
+        &["`<lever>` never sends `hurt`", "events of entities"],
+    );
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><lever on:start={f}/></area></map>\n    fn f() { }\n}",
+        &["`<lever>` never sends `start`", "`on start` member"],
+    );
+    no_errors(
+        "component m() {\n    <map title=\"m\"><area on:enter={f}><lever on:use={f}/><zombie on:death={f}/></area></map>\n    fn f() { }\n}",
+    );
 }
 
 #[test]

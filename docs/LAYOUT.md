@@ -419,7 +419,7 @@ end, with a road that draws no path, only wisps ("Decks", above).
 
 ### Turns
 
-`<turn dir="left|right" angle={...}/>` (90 degrees if `angle` is left out; any angle) or
+`<turn dir="left|right" angle={...}/>` (90 degrees if `angle` is left out; any angle; or a signed `angle` alone, negative left) or
 `<turn align="left|nearest|right"/>` changes the route's heading for everything after it
 (`layout/frame.rs`, `layout/canvas.rs`, `route::area`, `route::map`). It goes between the areas
 of a map (a turn before the first area starts the road that way), or between the things along an

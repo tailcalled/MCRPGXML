@@ -141,16 +141,22 @@ fn the_compilers_tables_are_described() {
         .collect();
     assert_eq!(events, known);
     let (ast, _) = crate::syntax::parse_source(FileId(0), &lib().prelude);
-    let layout = ast
-        .items
-        .iter()
-        .find_map(|i| match i {
-            Item::Enum(e) if e.name.name == "Layout" => Some(e),
-            _ => None,
-        })
-        .expect("enum Layout in the prelude");
-    let words: Vec<&str> = layout.variants.iter().map(|v| v.name.as_str()).collect();
-    let described: Vec<&str> = LAYOUTS.iter().map(|(n, _)| *n).collect();
+    let mut words: Vec<&str> = Vec::new();
+    for name in ["Layout", "AreaLayout"] {
+        let layout = ast
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Enum(e) if e.name.name == name => Some(e),
+                _ => None,
+            })
+            .expect("the enum in the prelude");
+        words.extend(layout.variants.iter().map(|v| v.name.as_str()));
+    }
+    words.sort();
+    words.dedup();
+    let mut described: Vec<&str> = LAYOUTS.iter().map(|(n, _)| *n).collect();
+    described.sort();
     assert_eq!(described, words);
 }
 
@@ -199,7 +205,7 @@ fn components_show_their_kind_public_members_and_events() {
     assert!(out.contains("    pub state started: bool = active;"));
     assert!(!out.contains("fn announce_first"));
     assert!(!out.contains("party.say(<text>"));
-    assert!(out.contains("// events it sends: on:started, on:progress, on:done, on:abandoned"));
+    assert!(out.contains("// events it sends: on:abandoned, on:done, on:progress, on:started"));
 }
 
 #[test]

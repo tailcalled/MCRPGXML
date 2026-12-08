@@ -868,7 +868,6 @@ mod tests {
 /// What a build may read at runtime, and the draw check (module docs; user, 2026-12-01).
 #[cfg(test)]
 mod reactive_read_tests {
-    use super::tests::builds_of;
     use super::*;
 
     fn map(comp: &str, use_: &str, state: &str) -> String {
@@ -879,8 +878,20 @@ mod reactive_read_tests {
         b.diagnostics.iter().filter(|d| d.is_error()).collect()
     }
 
+    /// The builds of `src`, also where the checker already found a number from the state
+    /// passed straight to a build's param (user, 2026-12-07): the build stage still judges
+    /// what the checker can't see (through properties, or several components), and these tests
+    /// are about it.
     fn run_builds(src: &str, seed: u64) -> Builds {
-        builds_of(src, seed).0
+        let checked = crate::check::check_str(src);
+        for d in checked.program.diagnostics.iter().filter(|d| d.is_error()) {
+            assert!(d.message.contains("`build` reads"), "{d:?}");
+        }
+        let mut exp = crate::expand::expand_map(&checked, seed);
+        assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
+        let root = exp.root.expect("a map");
+        let initial = Initial::new(&root);
+        run(&checked, &mut exp.builder, &root, &initial)
     }
 
     #[test]

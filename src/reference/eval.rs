@@ -44,8 +44,6 @@ impl<'a> Machine<'a> {
         let v = self.plain(cx, e)?;
         Ok(match (ck.table(e.span.file).conversions.get(&e.id), v) {
             (Some(Conversion::IntToReal), Value::Int(n)) => Value::Real(Fixed::from_int(n)),
-            // A `bool?` read as a condition: none is false.
-            (Some(Conversion::AbsentFalse), Value::None) => Value::Bool(false),
             (_, v) => v,
         })
     }

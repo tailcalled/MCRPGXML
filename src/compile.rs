@@ -584,6 +584,10 @@ fn compile_on(
     let exp = crate::expand::expand_map(checked, seed);
     let mut diags = exp.diagnostics;
     let Some(root) = exp.root else {
+        // Expansion says why (two maps, none); a file with no map may also end in nothing.
+        if errors(&diags) {
+            return Err(diags);
+        }
         diags.push(Diagnostic::file_error(
             checked
                 .program

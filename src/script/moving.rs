@@ -1,12 +1,12 @@
 //! Blocks with a state of their own (docs/SCRIPT.md, "Blocks with a state of their own"): a lever's
-//! `on`, a door's, trapdoor's or gate's `open` (the table: [`crate::version::moving`]).
+//! `powered`, a door's, trapdoor's or gate's `open` (the table: [`crate::version::moving`]).
 //!
-//! The state is a score like a component's, `#<block>.on` in `<ns>.state`, so everything that follows
+//! The state is a score like a component's, `#<block>.powered` in `<ns>.state`, so everything that follows
 //! state follows it. It is told by whatever changes it:
 //! - **a player's hand**: the click on the real block fires an advancement naming its place
 //!   ([`cmd::advancement_on_block_use`]), whose `<block>.click` reads the block (`.hand`) before it
 //!   starts the handlers. Nothing is polled;
-//! - **a script** (`valve.on = false;`): an assignment, which sets the score and calls what watches
+//! - **a script** (`valve.powered = false;`): an assignment, which sets the score and calls what watches
 //!   it. The block's writer, `<block>.<field>.write`, is one of those;
 //! - **the markup** (`<iron_trapdoor open={opened}/>`): `<block>.<field>.follow` watches what the value
 //!   reads and assigns the score when the value changes. Last writer wins, as everywhere.

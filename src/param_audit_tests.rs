@@ -11,8 +11,7 @@
 //!
 //! **What counts as read without a record.** `children`: every element's children are walked
 //! by layout and realize (the tree itself), never read by name. The fixed attributes (`ref`,
-//! `id`, `slot`, `style`, `layout`, `on:*`) aren't params: the checker handles them (and
-//! `native_layouts` already ties `layout=` to the layouts each element implements). Nothing
+//! `id`, `slot`, `style`, `on:*`) aren't params: the checker handles them. Nothing
 //! else is exempt: a param the checker or expansion consumes would have to be listed in
 //! [`NOT_YET`] with the reason.
 //!

@@ -397,9 +397,11 @@ component patch(size: int = 4, ground: Block = "moss_block", children: [Prop | E
 }
 
 // A plot fenced all round (an orchard, a pen), a gate at the front; `broken` of the fence is
-// gone. What's inside shares the plot (groups lay out their own children in it).
-component fenced(size: Size = 12x10, broken: real = 0.0, children: [Prop | Entity] = []) {
-    <group layout="room">{children}</group>
+// gone. What's inside shares the plot (groups lay out their own children in it); with
+// `layout="overlay"` each of them gets the whole plot.
+component fenced(size: Size = 12x10, broken: real = 0.0, layout: Layout = Layout.room,
+                 children: [Prop | Entity] = []) {
+    <group layout={layout}>{children}</group>
 
     fn build(box: Box) {
         let w = size.w;

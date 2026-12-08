@@ -145,7 +145,8 @@ fn comp_facts(std_files: &[(String, String)]) -> Vec<CompFacts> {
     };
     let checked: Checked = check::check(crate::syntax::loader::load_with(&root, &mut read));
     let mut out = Vec::new();
-    for c in &checked.env.comps {
+    for (i, c) in checked.env.comps.iter().enumerate() {
+        let id = check::types::CompId(i as u32);
         if c.origin != Origin::User {
             continue;
         }
@@ -157,12 +158,8 @@ fn comp_facts(std_files: &[(String, String)]) -> Vec<CompFacts> {
             Ty::Unknown | Ty::Error => String::new(),
             k => checked.env.show(k),
         };
-        let mut emits: Vec<String> = Vec::new();
-        for e in &c.emits {
-            if !emits.contains(&e.event) {
-                emits.push(e.event.clone());
-            }
-        }
+        // What it sends, as the checker infers it (its `emit`s and what it bubbles).
+        let emits = checked.sends.get(&id).cloned().unwrap_or_default();
         out.push(CompFacts {
             file,
             name: c.name.clone(),
@@ -714,8 +711,8 @@ fn events() -> Section {
     }
 }
 
-/// What each value of the prelude's `Layout` enum does.
-pub const LAYOUTS: [(&str, &str); 10] = [
+/// What each value of the prelude's `Layout` and `AreaLayout` enums does.
+pub const LAYOUTS: [(&str, &str); 8] = [
     (
         "route",
         "along a winding road, in order; each child on a `side` (left, right, center, across)",
@@ -723,14 +720,6 @@ pub const LAYOUTS: [(&str, &str); 10] = [
     (
         "cluster",
         "round the first child (the square), biggest first, a street to the gate, a lane to each door",
-    ),
-    (
-        "building",
-        "the building generator: floors stacked (cellars below), stairs, wings, the shell",
-    ),
-    (
-        "floor",
-        "the floor divided into its rooms by `weight`, with inner walls and doors",
     ),
     (
         "room",
@@ -745,7 +734,7 @@ pub const LAYOUTS: [(&str, &str); 10] = [
     ("scatter", "at random, with room between them"),
     (
         "overlay",
-        "each child gets the whole space, avoiding what earlier ones placed",
+        "a build's markup group: each child gets the build's whole space, avoiding what earlier ones placed",
     ),
 ];
 
@@ -773,9 +762,11 @@ fn layout_words(prelude: &str) -> Section {
     let mut entries = vec![Entry {
         name: "layout".into(),
         text: comment(
-            "layout=\"...\" on a container (a `Layout`); its default comes from the element, and a native\n\
-             element takes only the layouts it implements (the error lists them). Without a default,\n\
-             children are packed in rows (not a layout one can name).",
+            "layout=\"...\" is a param of <group> (a `Layout`, `contents` if left out) and <area> (an\n\
+             `AreaLayout`: `route` or `cluster`); a component may take one and pass it on. Other elements\n\
+             arrange their children themselves: <map> along its route, <building> and <wing> by the\n\
+             building generator, <floor> and <roof> into rooms by `weight`, <room> at its spots, the\n\
+             rest in rows.",
             "",
         )
         .trim_end()

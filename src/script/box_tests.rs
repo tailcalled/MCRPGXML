@@ -223,6 +223,13 @@ fn the_build_read_error_is_suppressed_only_by_a_when_changes_on_that_value_writi
             built += 1;
         }";
     let read_error = |src: &str| {
+        // The checker finds the plainest cases itself (user, 2026-12-07).
+        let checked = check_str(src);
+        if checked.errors() > 0 {
+            let shown = checked.program.render_diagnostics();
+            assert!(shown.contains("`build` reads `length`"), "{shown}");
+            return;
+        }
         let errs = build_errors(src);
         assert!(
             errs.iter().any(|e| e.contains("`build` reads `0..length`")),

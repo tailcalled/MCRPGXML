@@ -1512,7 +1512,23 @@ fn an_attachment_error_in_a_retried_building_is_reported() {
          <building size={{6x6}}><bad n={{count}}/><floor><room door=\"street\">{kit}</room></floor><roof/></building>\
          </area></map> state count: int = 2; }}"
     );
-    let checked = check_with_std(&format!("{STD}{src}"));
+    // The checker already says so (user, 2026-12-07); the layout must still report it once
+    // for what the checker can't see, which this test is about.
+    let main = format!("{STD}{src}");
+    let mut read = |p: &std::path::Path| {
+        if p == std::path::Path::new("main.rml") {
+            Ok(main.clone())
+        } else {
+            std::fs::read_to_string(p)
+        }
+    };
+    let checked = crate::check::check(crate::syntax::load_with(
+        std::path::Path::new("main.rml"),
+        &mut read,
+    ));
+    for d in checked.program.diagnostics.iter().filter(|d| d.is_error()) {
+        assert!(d.message.contains("`build` reads `n`"), "{d:?}");
+    }
     let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
