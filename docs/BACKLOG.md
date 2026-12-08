@@ -344,7 +344,12 @@ it came from. Remove items when they're done (the commit message says so).
   - `<mountain>` doesn't look like a mountain (perhaps only its low height).
   - A sea stack's stairs run on far past the stack; the user's guess is that its height, the slope and its place
     are overconstrained.
-  - The underground area begins with a sheer, artificially flat cliff instead of the Lamplighter's transition.
+- **The Lamplighter fails its checks at 12 of 21 seeds** (found 2026-12-08 with the new ignored test
+  `terrain::tests::lamplighter_seed_sweep`, seeds 0-19 and 42; identical on master before terrain v9, so not v9's):
+  the hall's grate can be walked round (seeds 1, 9, 14, 15, 18: a way round its far doorway, e.g. seed 1 at
+  x 499-504, z 39-43), the road inside steps more than 2 half blocks (4, 5), the causeway has water on both
+  sides too rarely (6, 10, 16), a sea stack is joined to the road by dry ground (2), the village's ground is
+  raised 2 (42). The suite only runs seed 0.
 - **Full steps on the road** (found 2026-12-03 while testing widths; at width 3 too, so fixing it changes
   every map): a road never needs a jump along its middle, but off it some neighbouring columns stand
   a whole block apart: on the inside of a bend, where the rows of one step and the next meet, and where a half

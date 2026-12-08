@@ -18,6 +18,7 @@
 //! every loop is bounded. The result implements [`Ground`].
 
 pub mod cave;
+pub mod cliff;
 pub mod dig;
 pub mod features;
 pub mod grid;
