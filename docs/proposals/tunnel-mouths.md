@@ -1,6 +1,6 @@
 # Proposal: a tunnel mouth is a hole in the mountain's own cliff (2026-12-08)
 
-Status: **draft for the user.**
+Status: **accepted as a trial** (user, 2026-12-08: "give it a try and see how it goes").
 
 ## What the user wanted (and v5 misread)
 
