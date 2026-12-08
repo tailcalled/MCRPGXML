@@ -236,7 +236,7 @@ it came from. Remove items when they're done (the commit message says so).
   **Nothing else crosses from the spokes into the hub**: no spoke list at expansion (a std town
   can't decorate exits by itself; the author writes `<signpost at="mirefen">`). No `along=`: an
   element on the road to a spoke belongs at the start of that spoke. Route hubs join free exits by
-  side streets branching off the main road at the point nearest their heading; cluster hubs by
+  side streets branching off the main road at the point nearest their heading; village hubs by
   exits on their edge.
 - **Builds that adapt to their markup** (user proposal, 2026-11-29; *superseded by the measure and layout hooks in `docs/proposals/late-placement.md` §3, 2026-12-02*): lay out a component's markup
   first, the normal way, as one block; then run `build` knowing that block's size

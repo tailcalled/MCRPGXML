@@ -160,8 +160,8 @@ component cellar_door() -> Prop {
 }
 ```
 
-A chest stays shut the same way: `<chest id="oswins_chest" locked>` and `#oswins_chest.unlock();` from the script that
-decides. Don't lock players in with `lock_doors()`: in multiplayer it shuts out whoever is still on the way.
+A chest stays shut the same way: `<chest id="oswins_chest" locked>` and `#oswins_chest.locked = false;` from the script
+that decides. Don't lock players in with `lock_doors()`: in multiplayer it shuts out whoever is still on the way.
 
 ### A place that changes with state
 Keep the state where the change starts, pass the look down as an inherited property computed from it, and let every

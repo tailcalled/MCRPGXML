@@ -167,14 +167,6 @@ impl<'a> Compiler<'a> {
             return self.box_call(b, name, args, call);
         }
         match name {
-            "Prop.lock" | "Prop.unlock" => {
-                let base = base_of(call)
-                    .ok_or_else(|| Unsup::new(span, format!("`{name}` without its container")))?;
-                let p = self.elem_of(&b.lx(), base)?;
-                let lines = self.lock_cmds(&p, name == "Prop.lock", span)?;
-                run(b, lines);
-                Ok(())
-            }
             "Room.lock_doors"
             | "Room.unlock_doors"
             | "Floor.lock_doors"

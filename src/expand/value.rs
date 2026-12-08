@@ -188,6 +188,9 @@ pub enum Value {
     Event(String),
     /// An item component used as an `ItemType` (`oswins_lantern`).
     ItemComponent(String),
+    /// A vanilla item as the game makes it, without an item component's tag (`emerald.vanilla`,
+    /// an `ItemType`). A bare vanilla item (`emerald`, a [`Value::Id`]) is every stack of it.
+    VanillaItem(String),
     /// `style={a}` / `style={[a, b]}`, by name.
     Styles(Vec<String>),
     None,
@@ -227,6 +230,22 @@ impl Value {
         match self {
             Value::Runtime(r) => (**r).clone(),
             v => Residual::Const(v.clone()),
+        }
+    }
+
+    /// `x.vanilla`: the vanilla item `x` as the game makes it, without an item component's tag;
+    /// the error's message when `x` isn't a vanilla item.
+    pub fn vanilla_item(&self) -> Result<Value, String> {
+        match self {
+            Value::Id {
+                kind: RegistryKind::Item,
+                id,
+            } => Ok(Value::VanillaItem(id.clone())),
+            Value::VanillaItem(_) => Ok(self.clone()),
+            Value::ItemComponent(n) => Err(format!(
+                "`{n}` is an item component, which has no `.vanilla`: `.vanilla` is a vanilla item without any item component's tag (`honey_bottle.vanilla`)"
+            )),
+            other => Err(format!("`{other}` is not an item, so it has no `.vanilla`")),
         }
     }
 
@@ -334,6 +353,7 @@ impl fmt::Display for Value {
             } => write!(f, "{id}"),
             Value::Id { id, .. } | Value::Event(id) => write!(f, "{}", quote(id)),
             Value::ItemComponent(n) => write!(f, "{n}"),
+            Value::VanillaItem(id) => write!(f, "{id}.vanilla"),
             Value::Styles(s) if s.len() == 1 => write!(f, "{}", s[0]),
             Value::Styles(s) => write!(f, "[{}]", s.join(", ")),
             Value::None => write!(f, "none"),

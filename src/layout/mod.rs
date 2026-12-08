@@ -10,7 +10,7 @@
 //! never crosses itself, because it always advances east) and `<area>` (children in order
 //! along the road, by `side`; loose props anchored by `at` or scattered); `contents` (children
 //! join the parent's layout; `<group>`'s default); `scatter`, `grid`, `stack`; `room`
-//! ([`room`]: things at a space's walls, corners, door); `cluster` ([`cluster`]); `building`
+//! ([`room`]: things at a space's walls, corners, door); `village` ([`village`]); `building`
 //! and `floor` (the building generator, [`building`]). A layout not implemented for its
 //! element packs its children in rows, with one warning per layout. Placeholders pack their
 //! children too, next to a marker.
@@ -31,7 +31,6 @@
 
 pub mod building;
 mod canvas;
-mod cluster;
 mod crossing;
 pub mod frame;
 pub mod ground;
@@ -43,6 +42,7 @@ mod room;
 mod route;
 pub mod spots;
 mod unread;
+mod village;
 mod width;
 
 pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth, WIDTHS as ROAD_WIDTHS};
@@ -110,7 +110,7 @@ pub enum Thing {
     /// its plan by `structure::shell`. The building's first leaf; its floors and rooms
     /// stand inside it.
     Shell(std::rc::Rc<crate::structure::plan::Plan>),
-    /// A cluster's streets and enclosure, drawn on the ground (`structure::paving`). Not a
+    /// A village's streets and enclosure, drawn on the ground (`structure::paving`). Not a
     /// leaf: things stand on it.
     Paving(std::rc::Rc<crate::structure::paving::Paving>),
     /// Room kept free where the runtime makes things (a `<spawner>`'s mobs appear on its
@@ -769,10 +769,10 @@ impl<'c> Measurer<'c> {
                 None => Vec::new(),
             },
             Kind::Native(n)
-                if n == "area" && self.attrs.text(inst, "layout").as_deref() == Some("cluster") =>
+                if n == "area" && self.attrs.text(inst, "layout").as_deref() == Some("village") =>
             {
                 let kids = self.children_items(inst);
-                vec![self.two_pass(inst, kids, |m, kids| cluster::cluster(m, inst, kids))]
+                vec![self.two_pass(inst, kids, |m, kids| village::village(m, inst, kids))]
             }
             Kind::Native(n) if n == "building" => vec![building::measure(self, inst)],
             Kind::Native(n) if n == "stilts" => {
@@ -1543,7 +1543,7 @@ impl<'c> Measurer<'c> {
                     span,
                     format!("layout `{name}` isn't implemented yet: its children are packed in rows ({n} container(s))"),
                 )
-                .note("layout implements `route`, `cluster` (areas), `room`, `contents`, `scatter`, `grid` and `stack`; `building` and `floor` only on their own elements (docs/LAYOUT.md)"),
+                .note("layout implements `route`, `village` (areas), `room`, `contents`, `scatter`, `grid` and `stack`; `building` and `floor` only on their own elements (docs/LAYOUT.md)"),
             );
         }
         for (name, (used, span)) in std::mem::take(&mut self.placeholder_spots) {

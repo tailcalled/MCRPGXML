@@ -102,6 +102,7 @@ component gallery() {
         <topic id="bazaar" style={bazaar} title="The bazaar"
                about="Items of the map's own, and what holds them, sells them, opens for them. Take what you like: it is there to be taken.">
             <custom_items/>
+            <what_counts/>
             <keys/>
             <calling_items/>
             <items_in_hand/>

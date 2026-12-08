@@ -17,7 +17,7 @@ v3 (the review of v2, decision log "terrain v2 review"): v1's **mountains** are 
 tiered foot made them sheer and grey), eased in from the meadow through foothills; the forest
 edge is a **treeline of real trees** packed too tight to pass; the barrier fallback runs on the
 painted world in 3D with the player's height; the **marsh** dries out before the treeline
-instead of meeting it with cliffs; villages (clusters) are grounded **building by building**
+instead of meeting it with cliffs; villages are grounded **building by building**
 again; the sea stack has a ragged plan, ledged faces, an undercut and rubble, and its bridge an
 **arch** and joined rails; **rivers fall** from pool to pool (stable falling and flowing water),
 run on under bridges, and have soft banks you can climb out of; no water sits in a biome where
@@ -84,8 +84,8 @@ staircases, an abrupt meadow edge, like a quarry). Now:
   round their trunks (v5 swapped exposed logs for leaves); the Underdelve's entry is pushed
   back into the mountain (the wings either side of a mouth are the mountain's slope coming
   forward, sheer only round the portal); shallows on a stony shore are gravel; a wide prop or
-  stand-in beside the road is eased toward its level, not levelled flat; std's `islet` rises 2
-  by default (it now means 2 above the marsh, not above ordinary land).
+  stand-in beside the road is eased toward its level, not levelled flat; a hill's `rise` in a
+  marsh means its height above the marsh's water, not above ordinary land.
 
 v7 (the user's review of v6, the "Terrain v7" items):
 - **The road keeps to the land beside a hill.** Only a landform the road *crosses* sets its
@@ -100,8 +100,8 @@ v7 (the user's review of v6, the "Terrain v7" items):
   earthwork 3357 → 524 blocks; `examples/slope` max 4 → 0, 1980 → 0; `examples/landforms`'
   woods before the mountain max 14 → 0 (7189 → 0) and the mountain's own area max 13 → 7,
   p90 12 → 4 (8530 → 1085).
-- **Access roads.** A village (a cluster) on a hill is reached by an access road from the road
-  to its gate (one beside the road too, without a hill): layout runs it from the cluster's entrance down the hill's front skirt
+- **Access roads.** A village on a hill is reached by an access road from the road
+  to its gate (one beside the road too, without a hill): layout runs it from the village's entrance down the hill's front skirt
   (`layout::landform::access_road`, winding across the slope and back, its bends as wide as a
   block of climb per 3 of road needs, with a third to spare; a straight slant until the user's
   critique of 2026-12-02; test `access_roads_wind_up_their_hills`) and the area
@@ -224,8 +224,8 @@ solve.rs, noise.rs, water.rs, cave.rs) ─► settle the layout ─► realize p
 footprint. `Landform` is a subkind of `Region`, like `Area` (docs/CHECKER.md, "Kinds"): a
 landform goes where a region may, whatever it holds, so `<sea_stack><lighthouse/></sea_stack>`
 sits in an area and `<marsh><area>...</area></marsh>` sits in the map, but no landform goes in a
-room. A component rooted in one (std's `islet`) is a `Landform` too, so a slot that should take
-one says `Region` (the lamplighter's `wisp_trail` holds a `<sunken_cache>` on an islet). The
+room. A component rooted in one (std's `pool`) is a `Landform` too, so a slot that should take
+one says `Region` (the lamplighter's `wisp_trail` holds a `<sunken_cache>`, a low hill). The
 prelude is the one list of landforms; `terrain::features::NATIVES` maps each to its form (a test
 keeps them in step). Heights are blocks above the
 sea's surface (y 62), except a hill's `rise` and a mountain's `height`, which are measured from
@@ -259,8 +259,7 @@ The route itself is the fourth curve (below). How each is laid out (`src/layout/
   `river` is a strip laid across the road (`side` defaults to `across`); the others take
   their `size` beside the road.
 
-**`std/landforms.rml`** keeps only compositions of them: `islet` (a low hill in a marsh or a
-lake), `pool` (a small deep lake), `beach` (a dry hollow just above the water line) and
+**`std/landforms.rml`** keeps only compositions of them: `pool` (a small deep lake), `beach` (a dry hollow just above the water line) and
 `causeway(length, surface, broken)` (shallows on the road holding a raised stone embankment the
 road crosses on, a block wider than it on each side, its edges broken here and there; what's inside is anchored along it).
 `examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`; v3 and v4 side by side: `out/terrain-v4/`; v4 and v5: `out/terrain-v5/`; v5 and v6: `out/terrain-v6/`). `examples/slope/map.rml` puts houses on a hill's flank on purpose (`at="slope"`; ground contact on a slope). v6 and v7 side by side: `out/terrain-v7/`.
@@ -281,7 +280,7 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    landforms with their footprints, the areas with their ambience, the route's centre line (its
    cells in order, each next to the one before: the route may turn any way, docs/LAYOUT.md
    "Turns") with the room on each side of each cell (its **reach**), and the **sites**: the rigid pieces of the tree (`terrain::units`). Areas,
-   landforms, placeholders, groups and spread-out layouts (`scatter`, `grid`, `cluster`) split
+   landforms, placeholders, groups and spread-out layouts (`scatter`, `grid`, `village`) split
    into their children; anything else (a leaf, a component with packed children, a building)
    stands as one piece.
 2. **Route profile** (`profile.rs`, the proposal's option b). (v7: a hill or a mountain
@@ -561,7 +560,7 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
   or near a mountain over an underground area). That room is near land with its own relief,
   not a flat pad.
 - Trees and plants keep off the footprint only, so they reach the walls.
-- A **cluster** (`<village>`) is split into its pieces, so each building finds its own level.
+- A **village** (`<village>`) is split into its pieces, so each building finds its own level.
 - **Streets and lanes** (`terrain/streets.rs`) are laid last, when the buildings stand and are dug in: a lane has to
   end at the door as it is. Each is graded along the ground under it by the rules of every road
   (`profile::grade`: a block at a time with a slab before it, three blocks apart where there is room): from the level of
@@ -629,7 +628,7 @@ hardly ever clay: patches of two colours show through a block of water as a patt
 - A road keeps a dry line through it, as anywhere. A **deck** (docs/LAYOUT.md, "Decks") doesn't: there the marsh is wettest, with few hummocks within a few blocks.
 - What stands on **stilts** has open water round it too. Another **building** stands on a hummock of its own: the water comes up to its walls
   in some places and the land goes on for some blocks in others (`level_sites`).
-- A **hill** in a marsh (std's `islet`) rises from the water, its `rise` above it, with at least 4 blocks of open water all round its foot.
+- A **hill** in a marsh (`<hill rise={2}>`, an islet) rises from the water, its `rise` above it, with at least 4 blocks of open water all round its foot.
   A **lake** in one is a deeper pool at the marsh's level, without a rim.
 - **Nobody gets stuck** (`shape::free_the_stuck`): spots from which a player couldn't climb back to the road, stepping up a block at most,
   get a shore: ground level with the water at the foot of what was too high. So does a lake or shallows that a deck crosses.

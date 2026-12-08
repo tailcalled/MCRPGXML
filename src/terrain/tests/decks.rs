@@ -520,7 +520,7 @@ fn the_mirefen_can_be_played() {
             ("room/hesper/hesper", 1),
             ("glowcap_patch/patch/group/pickup", 4),
             ("nave/room/pickup", 1),
-            ("sunken_cache/islet/hill/chest", 1),
+            ("sunken_cache/hill/chest", 1),
             ("fen_shrine/plaza/group/lamp", 1),
         ] {
             let at = drawn(name);
@@ -568,7 +568,7 @@ fn the_mirefen_can_be_played() {
             );
         }
         // The islet: no dry way to its chest, and the last wisp is near it.
-        let chest = drawn("sunken_cache/islet/hill/chest")[0];
+        let chest = drawn("sunken_cache/hill/chest")[0];
         let last = lights.last().unwrap();
         assert!(
             far(&(chest.x, 0, chest.z), last) <= 400.0,

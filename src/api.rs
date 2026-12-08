@@ -718,7 +718,7 @@ pub const LAYOUTS: [(&str, &str); 8] = [
         "along a winding road, in order; each child on a `side` (left, right, center, across)",
     ),
     (
-        "cluster",
+        "village",
         "round the first child (the square), biggest first, a street to the gate, a lane to each door",
     ),
     (
@@ -763,7 +763,7 @@ fn layout_words(prelude: &str) -> Section {
         name: "layout".into(),
         text: comment(
             "layout=\"...\" is a param of <group> (a `Layout`, `contents` if left out) and <area> (an\n\
-             `AreaLayout`: `route` or `cluster`); a component may take one and pass it on. Other elements\n\
+             `AreaLayout`: `route` or `village`); a component may take one and pass it on. Other elements\n\
              arrange their children themselves: <map> along its route, <building> and <wing> by the\n\
              building generator, <floor> and <roof> into rooms by `weight`, <room> at its spots, the\n\
              rest in rows.",

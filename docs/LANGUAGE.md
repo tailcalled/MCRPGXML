@@ -306,7 +306,7 @@ Component members, after the markup:
 | `static on event { }`, `static fn`, `static state`, `static let`, `static when value { }` (`pub static ...`) | a member of the component **type**, not of each instance: one copy per map, compiled only if the component is used at least once; a `static on join` runs once per join however many instances there are, a `static when` once when its value turns true. It can't read an instance's params, state, refs or other non-static members (a checker error naming what it read); it may use other static members, `T.all` and anything global. Non-static members use static ones freely; from outside a `pub static` member is reached through the type name (`quest_journal.open()`, `note.count`) or through any instance (`#c.total`). A non-static member through the type name is an error ("`x` belongs to each `note`; reach it through an instance"). There is no `static for`: a `for x in list { when ... }` member's list is usually a ref's `children`, which belongs to an instance |
 | `pub let x: T = value;` | a read-only value computed from params and state each time it is read: `pub let running: bool = started && !completed;`, read from outside without parens (`#q.running`); without `pub`, for the component's own use |
 | `fn f(args) -> T { }` | a private function (handlers are just functions) |
-| `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()`, `#oswins_chest.unlock()` |
+| `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()` |
 | `on event { }` | handles an event arriving at this component's markup from inside (§9) |
 | `when value { }` | runs each time `value` (usually reading runtime state) turns true (§9) |
 | `for x in list { when ... { } }` | one set of `when` blocks per element of a list known when the map is compiled (`parts.children`, `T.all`): `for s in parts.children { when s is ref step && s.ready { advance(); } }` |
@@ -482,7 +482,7 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 | Layout | Places children... | Default for | Also allowed on |
 |---|---|---|---|
 | `route` | in order along a winding path, each `side="left\|right\|center\|across"` | `<map>`, `<area>` | `<group>` |
-| `cluster` | around the first child (the square), biggest first, in rings when there are many, with a short street from it to the gate and a lane to every door | | `<area>` (std's village is one) |
+| `village` | around the first child (the square), biggest first, in rings when there are many, with a short street from it to the gate and a lane to every door | | `<area>` (std's village is one) |
 | `building` | the building generator: its floors on top of each other (cellars below), stairs, wings, the shell | `<building>`, `<wing>` | |
 | `floor` | the floor's footprint divided into its rooms by `weight`, with inner walls and doors | `<floor>`, `<roof>` | |
 | `room` | at semantic spots: `at="wall\|corner\|center\|edge\|floor\|behind\|door"` | `<room>` | `<group>` (with `size`: a fixed space); a build whose markup is `<group layout="room">` (a paved place: a square, a plaza) |
@@ -494,7 +494,7 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 Elements not in the "Default for" column (props, landforms, `<spawner>`...) pack their children
 in rows; that isn't a layout you can name. `layout` is an ordinary enum param (user,
 2026-12-07): `<group>` takes a `Layout` (`contents route room stack grid scatter overlay`),
-`<area>` an `AreaLayout` (`route cluster`); a component may take one and pass it on (std's
+`<area>` an `AreaLayout` (`route village`); a component may take one and pass it on (std's
 `<fenced>` gives its markup group `layout={layout}`). `building` and `floor` name what those
 elements do themselves; nothing else can choose them, and an element without a `layout` param
 taking one is an error. A test reads this table against the compiler's defaults and params.
@@ -1553,3 +1553,12 @@ attributes nothing reads"): `length` is a param of `<area>`, so a component that
 and it is an error on anything that takes none.
 - Decided here: the same for the others, at build time: a `side`, `at`, `facing` or `weight` that no layout reads where the
   element stands is an error. `along` is dropped: nothing ever read it (the Lamplighter's one use is `at="wall"`).
+
+2026-12-07, **std and layout, batch B of the reference review** (user; **applied**, docs/reference.md, docs/SCRIPT.md):
+- `islet` is removed from std: an islet is `<hill rise={2}>`.
+- `layout="cluster"` is `layout="village"` (`AreaLayout { route, village }`).
+- A container's lock is a field, as a door's `open` is: `chest.locked = false;` assigns it, `chest.locked` reads it;
+  `lock()`/`unlock()` are gone. Only containers have it (an error elsewhere).
+- Items as the game sees them: `has(honey_bottle)` (and `count`, `holds`, `take`) counts every honey bottle, item
+  components made of one included; an item component counts the ones built on it; `honey_bottle.vanilla` is the strict
+  match (an error on an item component).

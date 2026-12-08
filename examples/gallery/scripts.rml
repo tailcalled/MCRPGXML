@@ -379,7 +379,7 @@ component remote(box: ref Prop, witness: ref Entity) -> Prop {
     state answered: int = 0;
     exclusive fn press() {
         pressed += 1;
-        if pressed % 2 == 1 { box.unlock(); } else { box.lock(); }
+        box.locked = pressed % 2 == 0;
         sound(box, "block.iron_trapdoor.open");
         particles(box, "wax_on", count: 20, spread: 0.6);
         witness.look_at(box);
@@ -540,7 +540,7 @@ component doors() {
         player.actionbar("The doors are free.");
     }
     fn open_up() {
-        coffer.unlock();
+        coffer.locked = false;
         sound(coffer, "block.iron_trapdoor.open");
         player.actionbar("Click: the chest inside is unlocked.");
     }

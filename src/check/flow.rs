@@ -252,7 +252,7 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { target, value, .. } => ex(value).or_else(|| {
                 let state = match tables.names.get(&target.id) {
                     Some(NameRef::State(..)) => true,
-                    Some(NameRef::Native(n)) => super::fields::is_block_state(n),
+                    Some(NameRef::Native(n)) => super::fields::is_block_field(n),
                     _ => false,
                 };
                 state.then_some(s.span)

@@ -1168,22 +1168,35 @@ fn style_keys(s: &crate::syntax::rich::Style) -> String {
 /// Which items a check, `clear` or `give` means.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum ItemMatch {
-    /// The stacks of an item component (tagged with its name in `custom_data`).
-    Component(String),
+    /// The stacks of any of these item components (each tagged with its name in `custom_data`):
+    /// one, and those built on it.
+    Component(Vec<String>),
+    /// Every stack of a vanilla item (namespaced id), item components' stacks made of it included.
+    Item(String),
     /// A vanilla item (namespaced id) that is *not* an item component's stack.
     Vanilla(String),
 }
 
-/// The predicate matching `m`: `*[minecraft:custom_data~{rml:{item:"oswins_lantern"}}]`, or
+/// The predicate matching `m`: `*[minecraft:custom_data~{rml:{item:"oswins_lantern"}}]` (with
+/// `|` between the components' tests, for several), `minecraft:emerald` (any emerald), or
 /// `minecraft:emerald[!minecraft:custom_data~{rml:{}}]` (an emerald that no item component
 /// tagged). No spaces, so it is one command argument.
 pub fn item_predicate(m: &ItemMatch) -> String {
     use super::chunk::{DATA_KEY, item_identity};
     match m {
-        ItemMatch::Component(name) => format!(
-            "*[minecraft:custom_data~{}]",
-            crate::nbt::Tag::Compound(item_identity(name)).to_snbt()
-        ),
+        ItemMatch::Component(names) => {
+            let tests: Vec<String> = names
+                .iter()
+                .map(|n| {
+                    format!(
+                        "minecraft:custom_data~{}",
+                        crate::nbt::Tag::Compound(item_identity(n)).to_snbt()
+                    )
+                })
+                .collect();
+            format!("*[{}]", tests.join("|"))
+        }
+        ItemMatch::Item(id) => id.clone(),
         ItemMatch::Vanilla(id) => format!("{id}[!minecraft:custom_data~{{{DATA_KEY}:{{}}}}]"),
     }
 }
@@ -1646,8 +1659,20 @@ mod tests {
     #[test]
     fn item_predicates_match_components_by_tag_and_vanilla_items_by_id() {
         assert_eq!(
-            item_predicate(&ItemMatch::Component("oswins_lantern".into())),
+            item_predicate(&ItemMatch::Component(vec!["oswins_lantern".into()])),
             "*[minecraft:custom_data~{rml:{item:\"oswins_lantern\"}}]"
+        );
+        // One built on another: either tag.
+        assert_eq!(
+            item_predicate(&ItemMatch::Component(vec![
+                "fine_oil".into(),
+                "lamp_oil".into()
+            ])),
+            "*[minecraft:custom_data~{rml:{item:\"fine_oil\"}}|minecraft:custom_data~{rml:{item:\"lamp_oil\"}}]"
+        );
+        assert_eq!(
+            item_predicate(&ItemMatch::Item("minecraft:honey_bottle".into())),
+            "minecraft:honey_bottle"
         );
         assert_eq!(
             item_predicate(&ItemMatch::Vanilla("minecraft:emerald".into())),

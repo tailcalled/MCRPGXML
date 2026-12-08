@@ -1748,6 +1748,22 @@ impl<'a> Compiler<'a> {
         match self.name_ref(b.file, e) {
             Some(NameRef::Variant(en, i)) => Ok(V::Num(Arg::Const(*i as i32), Num::Enum(*en))),
             Some(NameRef::Inner(..)) => Ok(V::Elem(self.elem_of(&b.lx(), e)?)),
+            // A vanilla item without an item component's tag (`honey_bottle.vanilla`).
+            Some(NameRef::Native(n)) if n == "ItemType.vanilla" => match self.lower(b, base)? {
+                V::Const(v) => match v.vanilla_item() {
+                    Ok(x) => Ok(V::Const(x)),
+                    // (A param given an item component: the checker sees only its type.)
+                    Err(m) => {
+                        self.diags
+                            .push(crate::syntax::diag::Diagnostic::error(e.span, m));
+                        Ok(V::Const(v))
+                    }
+                },
+                _ => Err(Unsup::new(
+                    e.span,
+                    "`.vanilla` of an item chosen at runtime",
+                )),
+            },
             // Another component's `pub state` or `pub let` (`#biscuit.started`).
             Some(NameRef::State(c, s)) => {
                 let p = self.elem_of(&b.lx(), base)?;
@@ -1789,9 +1805,9 @@ impl<'a> Compiler<'a> {
                 _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
             },
             // A block's own state (`valve.powered`, `hatch.open`).
-            Some(NameRef::Native(full)) if crate::check::fields::is_block_state(full) => {
+            Some(NameRef::Native(full)) if crate::check::fields::is_block_field(full) => {
                 let p = self.elem_of(&b.lx(), base)?;
-                let h = self.moving_score(&p, m, e.span)?;
+                let h = self.block_field_score(&p, m, e.span)?;
                 Ok(V::Num(b.emit(Num::Bool, |r| Op::Load(r, h)), Num::Bool))
             }
             Some(NameRef::Native(full)) if full == "Player.room" => {
@@ -2122,13 +2138,23 @@ impl<'a> Compiler<'a> {
     }
 
     /// An item (`oswins_lantern`, `emerald`) as what checks match.
+    /// An item component counts the ones built on it too; a vanilla item, every stack of it
+    /// (item components' stacks made of it too), unless it is `x.vanilla` (docs/SCRIPT.md, "Items").
     pub fn item_match(&self, v: &Value, span: Span) -> Result<ItemMatch, Unsup> {
+        let namespaced = crate::world::block::namespaced;
         match v {
-            Value::ItemComponent(name) => Ok(ItemMatch::Component(name.clone())),
+            Value::ItemComponent(name) => {
+                let mut family = self.ck.item_family(name);
+                if family.is_empty() {
+                    family.push(name.clone());
+                }
+                Ok(ItemMatch::Component(family))
+            }
             Value::Id {
                 kind: RegistryKind::Item,
                 id,
-            } => Ok(ItemMatch::Vanilla(crate::world::block::namespaced(id))),
+            } => Ok(ItemMatch::Item(namespaced(id))),
+            Value::VanillaItem(id) => Ok(ItemMatch::Vanilla(namespaced(id))),
             _ => Err(Unsup::new(span, format!("`{v}` as an item"))),
         }
     }
@@ -2208,7 +2234,11 @@ impl<'a> Compiler<'a> {
     /// [`super::take_helper`]).
     fn take_helper(&mut self, item: &ItemMatch, pred: &str, n: i32) -> ResourceId {
         let key = match item {
-            ItemMatch::Component(c) => format!("c.{}", crate::script::names::segment(c)),
+            ItemMatch::Component(c) => format!("c.{}", crate::script::names::segment(&c.join("-"))),
+            ItemMatch::Item(id) => format!(
+                "i.{}",
+                crate::script::names::segment(id.strip_prefix("minecraft:").unwrap_or(id))
+            ),
             ItemMatch::Vanilla(id) => format!(
                 "v.{}",
                 crate::script::names::segment(id.strip_prefix("minecraft:").unwrap_or(id))
@@ -2615,8 +2645,8 @@ impl<'a> Compiler<'a> {
                 return self.let_v(b, p, comp, field, span);
             }
         }
-        if crate::check::fields::is_block_state(&format!("Prop.{field}")) {
-            let h = self.moving_score(p, field, span)?;
+        if crate::check::fields::is_block_field(&format!("Prop.{field}")) {
+            let h = self.block_field_score(p, field, span)?;
             return Ok(V::Num(b.emit(Num::Bool, |x| Op::Load(x, h)), Num::Bool));
         }
         Err(Unsup::new(span, format!("`.{field}` of this element")))
@@ -2677,10 +2707,13 @@ impl<'a> Compiler<'a> {
         b.scope = scope;
         b.rollback(m);
         match v? {
-            V::Const(Value::Id {
-                kind: RegistryKind::Item,
-                id,
-            }) => Ok(Some(crate::world::ItemStack::new(&id, 1))),
+            V::Const(
+                Value::Id {
+                    kind: RegistryKind::Item,
+                    id,
+                }
+                | Value::VanillaItem(id),
+            ) => Ok(Some(crate::world::ItemStack::new(&id, 1))),
             _ => Err(Unsup::new(item.span, "giving an item chosen at runtime")),
         }
     }

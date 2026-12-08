@@ -46,7 +46,7 @@ pub struct BuildReport {
     pub records: Vec<(String, String)>,
     pub state_objective: String,
     pub var_objective: String,
-    /// Buildings and villages (clusters), for close-up renders: a name, the box (the
+    /// Buildings and villages, for close-up renders: a name, the box (the
     /// building's footprint from its foundation's top to its roof), and its floor's y.
     pub sites: Vec<Site>,
     /// Placed elements with an `#id`, in tree order: the id and the box (min, max inclusive).
@@ -88,7 +88,7 @@ fn originals_first<'a, 't>(
     nodes
 }
 
-/// The buildings and clusters of a layout, in tree order.
+/// The buildings and villages of a layout, in tree order.
 fn sites(layout: &Layout<'_>) -> Vec<Site> {
     let mut out = Vec::new();
     for p in originals_first(layout.root.walk()) {
@@ -100,7 +100,7 @@ fn sites(layout: &Layout<'_>) -> Vec<Site> {
                 floor_y: Some(p.min.y + 1),
             }),
             Thing::Paving(_) => {
-                // The whole cluster: its parent node holds everything.
+                // The whole village: its parent node holds everything.
                 let parent = (p.path.0.len() > 1)
                     .then(|| crate::expand::Path(p.path.0[..p.path.0.len() - 1].to_vec()));
                 if let Some(c) = parent.as_ref().and_then(|pp| layout.root.find(pp)) {

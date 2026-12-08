@@ -94,7 +94,7 @@ pub fn default_layout(native: &str) -> &'static str {
 pub fn offered(inst: &Instance, layout: &str) -> &'static [Spot] {
     match &inst.kind {
         Kind::Native(n) if n == "map" => &NONE,
-        Kind::Native(n) if n == "area" && layout == "cluster" => &super::cluster::CLUSTER,
+        Kind::Native(n) if n == "area" && layout == "village" => &super::village::VILLAGE,
         Kind::Native(n) if n == "area" => &ROUTE,
         Kind::Placeholder(_) => &NONE,
         Kind::Native(n) if super::landform::has_slope(n) => &LANDFORM,

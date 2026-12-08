@@ -805,6 +805,17 @@ impl<'a> Expander<'a> {
             Some(NameRef::ItemComponent(c)) => {
                 Val::V(Value::ItemComponent(self.ck.env.comp(c).name.clone()))
             }
+            // A vanilla item without an item component's tag (`honey_bottle.vanilla`).
+            Some(NameRef::Native(n)) if n == "ItemType.vanilla" => {
+                match self.value(cx, base).vanilla_item() {
+                    Ok(v) => Val::V(v),
+                    Err(m) => {
+                        self.diags
+                            .push(crate::syntax::diag::Diagnostic::error(e.span, m));
+                        self.unknown(e.span)
+                    }
+                }
+            }
             // Every record of a type is known once the whole map is expanded: at runtime.
             Some(NameRef::RecordsAll(c)) => {
                 let name = self.ck.env.comp(c).name.clone();

@@ -87,7 +87,7 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | Element (its default layout) or layout | Layout |
 |---|---|
 | `<map>` | `route`: its children one after another, starting east (+x), joined by 12 to 24 blocks of connecting road; each area's road jogs up to 14 blocks sideways from the previous one (leaning back toward the line the stretch started on), and the connector eases between them. `<turn>` between areas changes the heading ("Turns"); a self-intersection check runs after layout. `layout` is only `route` (a checker error otherwise: a map needs roads between its areas). |
-| `<area>` | `route` (below); inside another area, a side path ("Side paths"); `layout="cluster"` below |
+| `<area>` | `route` (below); inside another area, a side path ("Side paths"); `layout="village"` below |
 | `<group>` (and a `{% pick %}`'s chosen branch, which leaves no node) | `contents`: the children join the parent's layout. `<group layout="...">` arranges them itself. |
 | `layout="scatter"` | random spots with a free block between, in a square that grows until they fit (8 growths at most) |
 | `layout="grid"` | equal cells in a square-ish grid; `spacing` free blocks between cells, `jitter` moves each child up to that many blocks inside its cell |
@@ -96,7 +96,7 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | `<floor>`, `<roof>` | `floor`: the footprint divided into rooms by `weight`, with inner walls and doors (done by the building's layout). Only `floor` is allowed here |
 | `<room>` | `room`: its furniture at its spots (next row). Only `room` is allowed here |
 | `layout="room"` (`<room>`'s default, `<group layout="room">` (with `size`: a fixed space), a build with `<group layout="room">` markup: a paved place) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
-| `<area layout="cluster">` (the standard `village`) | the square in the middle, the rest gathered round it in rings facing it, a short street from it to the gate, a lane from every door, an outline for `walls`; the cluster turns as a whole to face its road (docs/STRUCTURES.md) |
+| `<area layout="village">` (the standard `village`) | the square in the middle, the rest gathered round it in rings facing it, a short street from it to the gate, a lane from every door, an outline for `walls`; the village turns as a whole to face its road (docs/STRUCTURES.md) |
 | `layout="overlay"` | on a build with `<group layout="room">` markup: every child shares its footprint, each avoiding the earlier ones ("Overlay"); elsewhere packed in rows, one warning per layout |
 | a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too). Rooted in a `contents` group (`<group>`), it is as transparent as its root: the group's children join the parent's layout, with the group's and then the component's placement attributes as their defaults |
 | a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
@@ -113,7 +113,7 @@ LANGUAGE.md §8.
 **An area** is `length` blocks along its road (x) by a width (z) that fits its children; the road
 (3 wide unless `road.width` says otherwise: "The road's width") runs through it, each side as wide as its own deepest lane (plus margins; at least 6
 blocks), so a village on one side doesn't widen the other (the terrain makes the unused side's
-land scenery). `layout` is `route` or `cluster`; other natives take only the layouts their code
+land scenery). `layout` is `route` or `village`; other natives take only the layouts their code
 implements (a checker error lists them). Its children are:
 
 - **along the road**, in source order: children with `side` (the route heads east, so `left` is
@@ -301,7 +301,7 @@ still differs between the kinds:
 |---|---|---|
 | the map's road | `route`, a width at every point | the terrain's profile; the land is shaped round it |
 | access roads (up a hill, and from a village to the road beside it) | `landform`, `route` | graded between the road and the village's gate (`shape::access_routes`) |
-| a village's street and lanes | `cluster`, `Paving::lines` | graded between their ends when the buildings stand (`terrain::streets`) |
+| a village's street and lanes | `village`, `Paving::lines` | graded between their ends when the buildings stand (`terrain::streets`) |
 | side paths | cells, one or two wide, or `road.width`; the line is traced through them | the ground as it is, no half steps (or a deck), until branches are full areas (docs/proposals/road-styles.md) |
 
 **Things along a road** are ordinary late elements ("Late placement", below) under
@@ -379,8 +379,8 @@ the skirt instead of on the top: halfway down, on a side picked at random (the f
 the road, a little more often), turned to face downhill, clear of each other and of the
 access road. A childless hill or mountain is its `size` plus its skirt.
 
-If its top holds a cluster (a `<village>`), it gets an **access road**: from where the
-cluster's street ends (at its front edge) a few blocks straight out, then
+If its top holds a village (a `<village>`), it gets an **access road**: from where the
+village's street ends (at its front edge) a few blocks straight out, then
 **winding** down the front skirt to the landform's front edge (`landform::access_road`): across
 the slope one way and back the other, a bend every ten rows or so, the sides and reaches keyed
 by the landform's path. The bends swing 4 to 6 blocks or more, as wide as it takes to make the road
@@ -633,7 +633,7 @@ warning, and the element is placed as if it had no `at` (docs/STRUCTURES.md, "At
 |---|---|---|
 | `<area>` (`route`) | `center`, `edge`, `corner`, `road_entry`, `road_exit` | `center` (the area's middle), `road_entry`, `road_exit` (the ends of its road) |
 | `room` layout (`<room>`, paved places) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
-| `cluster` (`<area layout="cluster">`) | `edge`, `road_entry`, `road_exit` (both: where the street leaves) | `center` (the square), `road_entry`, `road_exit` |
+| `village` (`<area layout="village">`) | `edge`, `road_entry`, `road_exit` (both: where the street leaves) | `center` (the square), `road_entry`, `road_exit` |
 | a build with markup (`counter`) | `behind` (just behind its back), and its marks | `center` |
 | `<hill>`, `<mountain>` (with things on it) | `slope` (on its flank, in the skirt round its top, facing downhill) | `center` (the middle of what is on its top) |
 | any other container (`pack`, `grid`, `stack`, `scatter`, a component's children) | none | `center` (the middle of its children) |
@@ -694,7 +694,7 @@ any element, as the layout around it decides what they mean; a layout that has n
 ignore it silently. So layout notes each one it reads, and what was written and never read is a
 build error naming what reads that attribute ("nothing reads `side` on this `<signpost>`"). It goes
 by the place in the source: a component used in an area and in a room may set a `side` for the area.
-An `<area>`'s `length` counts too (a cluster has no road). `length` is not a placement but a param
+An `<area>`'s `length` counts too (a village has no road). `length` is not a placement but a param
 of `<area>`, so on anything that takes none it is a checker error. `along` is gone: nothing ever
 read it.
 
@@ -836,7 +836,7 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.
 - `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit`, the `room`
-  and `cluster` spots, and the marks of builds.
+  and `village` spots, and the marks of builds.
 - A `build` component without markup drops the children it is given (nowhere to put them).
 - Spawners are markers.
 

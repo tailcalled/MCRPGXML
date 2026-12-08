@@ -156,7 +156,7 @@ pub enum BlockEntity {
         items: Vec<(u8, ItemStack)>,
         /// Title of the container screen.
         custom_name: Option<String>,
-        /// Locked: no item opens it (`locked`; `Prop.unlock()` opens it at runtime).
+        /// Locked: no item opens it (`locked`; a script assigns `x.locked`).
         locked: bool,
     },
     /// Any standing, wall or hanging sign.

@@ -12,7 +12,7 @@
 //! ([`features::skirt`]), and that room is part of its footprint, so what stands beside it
 //! (a sibling along the road) never lands on its flank by accident. A child placed there on
 //! purpose says `at="slope"`: it stands in the skirt, on the natural slope, facing downhill.
-//! A hill holding a cluster (a village) gets an **access road** from the cluster's entrance
+//! A hill holding a village gets an **access road** from the village's entrance
 //! down its front skirt (toward the road): a [`Paving`] marked `access`, which the area joins
 //! to its road (`route::join_access_roads`) and the terrain lays as a road with the road's
 //! slope rules.
@@ -125,7 +125,7 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
     s.d += 2 * pad + gd;
     let (tw, td) = (s.w, s.d);
     let (w, d) = (tw + 2 * skirt, td + 2 * skirt);
-    // The access road: from a cluster's entrance on the top down the front skirt.
+    // The access road: from a village's entrance on the top down the front skirt.
     let road = m.road_width(inst);
     let gate = kids.iter().find_map(|k| entrance(&k.item, (k.dx, k.dz)));
     let access = gate.map(|e| {
@@ -206,11 +206,11 @@ pub(super) struct Entrance<'t> {
     pub at: (i32, i32),
     /// The way out of it.
     pub out: (i32, i32),
-    /// The cluster.
+    /// The village.
     pub inst: &'t Instance,
 }
 
-/// Where the first cluster in an item at `o` is entered.
+/// Where the first village in an item at `o` is entered.
 pub(super) fn entrance<'t>(item: &Item<'t>, o: (i32, i32)) -> Option<Entrance<'t>> {
     fn walk<'t>(item: &Item<'t>, o: (i32, i32), out: &mut Option<Entrance<'t>>) {
         if out.is_some() {

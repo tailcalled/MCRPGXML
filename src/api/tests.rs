@@ -191,15 +191,12 @@ fn components_show_their_kind_public_members_and_events() {
     let out = all();
     assert!(out.contains("component well() -> Prop;"), "{out}");
     // A kind from the root element.
-    assert!(out.contains("component islet("), "{out}");
-    let islet = out
+    assert!(out.contains("component pool("), "{out}");
+    let pool = out
         .lines()
-        .skip_while(|l| !l.starts_with("component islet("))
+        .skip_while(|l| !l.starts_with("component pool("))
         .nth(1);
-    assert!(
-        islet.is_some_and(|l| l.contains("-> Landform;")),
-        "{islet:?}"
-    );
+    assert!(pool.is_some_and(|l| l.contains("-> Landform;")), "{pool:?}");
     // Public members with their doc comments; no bodies, no private members.
     assert!(out.contains("    pub fn start();"), "{out}");
     assert!(out.contains("    pub state started: bool = active;"));

@@ -698,19 +698,22 @@ fn a_container_beside_a_nested_change_follows_the_state() {
     assert_eq!(shows(&s), (Some(1), Some(0)), "lit again: the diamond");
 }
 
-/// `locked` writes a lock no item matches; `lock()`/`unlock()` set and remove it at runtime,
-/// waiting for the chunk; a reactive `locked` follows its state.
+/// `locked` writes a lock no item matches; a script reads and assigns `x.locked` at runtime,
+/// waiting for the chunk; a reactive `locked` follows its value when it changes (last writer wins).
 #[test]
-fn locked_containers_open_with_unlock_and_follow_the_state() {
+fn locked_containers_open_by_assignment_and_follow_the_state() {
     let c = build(&format!(
         "{}component holder() {{
     <group><chest ref=\"box\" locked><bread/></chest>
-    <barrel locked={{alarm2}}/>
-    <chest/></group>
+    <barrel ref=\"cask\" locked={{alarm2}}/>
+    <chest/>
+    <barrel locked={{!box.locked}}/></group>
     state alarm2: bool = true;
-    pub fn open() {{ box.unlock(); }}
-    pub fn shut() {{ box.lock(); }}
+    pub fn open() {{ box.locked = false; }}
+    pub fn shut() {{ box.locked = true; }}
+    pub fn toggle() {{ box.locked = !box.locked; }}
     pub fn ease() {{ alarm2 = false; }}
+    pub fn force() {{ cask.locked = true; }}
 }}
 ",
         map("<holder/>")
@@ -720,10 +723,10 @@ fn locked_containers_open_with_unlock_and_follow_the_state() {
         _ => panic!("no container at {p}"),
     };
     let all = chests(&c);
-    assert_eq!(all.len(), 3);
-    let (chest, barrel, open) = (all[0], all[1], all[2]);
-    // As built: the chest and the barrel (its state starts true) locked, the other not.
-    assert!(lock_of(chest) && lock_of(barrel) && !lock_of(open));
+    assert_eq!(all.len(), 4);
+    let (chest, barrel, open, mirror) = (all[0], all[1], all[2], all[3]);
+    // As built: the chest and the barrel (its state starts true) locked, the others not.
+    assert!(lock_of(chest) && lock_of(barrel) && !lock_of(open) && !lock_of(mirror));
     let nbt = crate::nbt::Tag::Compound(
         crate::version::chunk::block_entity_nbt(
             chest,
@@ -741,8 +744,16 @@ fn locked_containers_open_with_unlock_and_follow_the_state() {
     s.locked.extend([at(chest), at(barrel)]);
     s.call("m:m/map/area/holder/open", None);
     assert!(!s.locked.contains(&at(chest)), "unlocked");
+    // The last barrel follows what the script assigned.
+    assert!(s.locked.contains(&at(mirror)), "follows the chest");
     s.call("m:m/map/area/holder/shut", None);
     assert!(s.locked.contains(&at(chest)), "locked again");
+    assert!(!s.locked.contains(&at(mirror)));
+    // Read and assigned.
+    s.call("m:m/map/area/holder/toggle", None);
+    assert!(!s.locked.contains(&at(chest)), "toggled open");
+    s.call("m:m/map/area/holder/toggle", None);
+    assert!(s.locked.contains(&at(chest)), "toggled shut");
     // Not loaded: written once the chunk loads.
     s.unloaded_chunks.insert(chunk(chest));
     s.call("m:m/map/area/holder/open", None);
@@ -756,6 +767,11 @@ fn locked_containers_open_with_unlock_and_follow_the_state() {
     assert!(s.locked.contains(&at(barrel)));
     s.call("m:m/map/area/holder/ease", None);
     assert!(!s.locked.contains(&at(barrel)));
+    // A script's assignment is the last write; the value written again unchanged doesn't undo it.
+    s.call("m:m/map/area/holder/force", None);
+    assert!(s.locked.contains(&at(barrel)), "forced");
+    s.call("m:m/map/area/holder/ease", None);
+    assert!(s.locked.contains(&at(barrel)), "the value didn't change");
 }
 
 #[test]

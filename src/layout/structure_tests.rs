@@ -370,9 +370,9 @@ fn every_village_building_is_reachable_from_its_streets() {
     }
 }
 
-/// The cells of the cluster's square (its first child after the streets).
+/// The cells of the village's square (its first child after the streets).
 fn paving_node_square(l: &Layout<'_>) -> Vec<(i32, i32)> {
-    let cluster = l
+    let village = l
         .root
         .walk()
         .into_iter()
@@ -381,8 +381,8 @@ fn paving_node_square(l: &Layout<'_>) -> Vec<(i32, i32)> {
                 .first()
                 .is_some_and(|c| matches!(c.thing, Thing::Paving(_)))
         })
-        .expect("a cluster");
-    let sq = &cluster.children[1];
+        .expect("a village");
+    let sq = &village.children[1];
     let (a, b) = (sq.min, sq.max());
     (a.x..=b.x)
         .flat_map(|x| (a.z..=b.z).map(move |z| (x, z)))

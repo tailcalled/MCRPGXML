@@ -257,7 +257,7 @@ There are no coordinates. Where an element sits in the tree is where it stands i
 
 ### 8.2 Layout words
 `layout` is a param like any other: `<group>` takes a `Layout` (`contents` if left out), `<area>` an `AreaLayout`
-(`route` or `cluster`). A component may take a `layout` param and pass it on (std's `<fenced layout="overlay">`).
+(`route` or `village`). A component may take a `layout` param and pass it on (std's `<fenced layout="overlay">`).
 Other elements arrange their children themselves, and writing `layout` on them is an error: `<map>` along its route,
 `<building>` and `<wing>` by the building generator (floors stacked, cellars below, wings, stairs, shell), `<floor>`
 and `<roof>` into rooms by `weight` (inner walls and doors), `<room>` at its spots; the rest in rows.
@@ -265,7 +265,7 @@ and `<roof>` into rooms by `weight` (inner walls and doors), `<room>` at its spo
 | Layout | Places children | On |
 |---|---|---|
 | `route` | along a road, in order, by `side` | `<area>` (its default), `<group>` |
-| `cluster` | round the first child (a square), biggest first, a street to the gate and a lane to each door | `<area>` (std's `<village>`) |
+| `village` | round the first child (a square), biggest first, a street to the gate and a lane to each door | `<area>` (std's `<village>`) |
 | `room` | at named spots (`at="wall"`...), keeping doors and stairs free | `<group>`; what `<room>` does |
 | `stack` | on top of each other, centred | `<group>` |
 | `contents` | not at all: the children join the parent's layout | `<group>` (its default) |
@@ -284,7 +284,7 @@ and `<roof>` into rooms by `weight` (inner walls and doors), `<room>` at its spo
 |---|---|---|
 | `<area>` (route) | `center edge corner road_entry road_exit` | `center road_entry road_exit` |
 | `room` layout | `center edge corner wall floor door behind` | `center door` |
-| `cluster` | `edge road_entry road_exit` | `center road_entry road_exit` |
+| `village` | `edge road_entry road_exit` | `center road_entry road_exit` |
 | a component with markup and a build | `behind`, its marks | `center` |
 | `<hill>`, `<mountain>` with things on top | `slope` | `center` |
 | other containers | none | `center` |
@@ -309,7 +309,7 @@ ready-made; their extra rooms are slots. Parameters: `rmlc api`.
   `<along every={n}>` children, each standing its children along the road. `road={<boardwalk/>}` crosses water on a deck.
 
 ### 8.6 Landforms
-Native landforms (`hill mountain sea_stack lake marsh shore ridge river shallows`; std adds `islet pool beach causeway`)
+Native landforms (`hill mountain sea_stack lake marsh shore ridge river shallows`; std adds `pool beach causeway`; an islet is `<hill rise={2}>`)
 shape the land. With children, a landform holds them on its top; around an `<area>` it shapes the whole area. A
 landform goes where a `Region` may: in the map and in areas. Heights are blocks above the sea, except a hill's `rise`.
 Only a landform the road crosses sets the road's height; the road climbs at most 1 block in 3 (steeper is an error).
@@ -367,8 +367,8 @@ component cat_spot() {
   block starts (`<lever powered/>`) or a value it follows (`<oak_door open={gate_open}/>`). In code, `lever.powered` reads
   it (players change it too) and `lever.powered = true;` sets it; the last writer wins. An `on:use` handler runs after the block has
   moved. Redstone isn't followed.
-- **Containers** `<chest locked>` can't be opened until `x.unlock()`; `x.lock()` again. A reactive `locked={c}` follows
-  `c`. Rooms, floors and buildings: `lock_doors()` / `unlock_doors()` (iron doors in their place).
+- **Containers**: `locked` is a field like `open`. `<chest locked>` can't be opened while it holds; `x.locked = false;`
+  opens it, `x.locked` reads it, and a reactive `locked={c}` follows `c` (the last writer wins). Only containers have it. Rooms, floors and buildings: `lock_doors()` / `unlock_doors()` (iron doors in their place).
 
 ## 10. Randomness and seeds
 
@@ -596,8 +596,11 @@ component pip() {
 
 ### 11.9 Items
 - An **item component** is a component whose root is a vanilla item: `<honey_bottle name="Lamp Oil" consumable={false}>`
-  with `<lore>"..."</lore>` lines. Its stacks carry its identity: `party.has(lamp_oil)` counts only them, and `emerald`
-  counts only plain emeralds. Use `-> Item` when the root's name is also a block (`lantern`).
+  with `<lore>"..."</lore>` lines. Use `-> Item` when the root's name is also a block (`lantern`).
+- **Items as the game sees them**: `party.has(honey_bottle)` counts every honey bottle, item components made of one
+  included; `party.has(lamp_oil)` counts lamp oil and every item component built on it (`component fine_oil() {
+  <lamp_oil/> }`); `honey_bottle.vanilla` counts only plain honey bottles (an error on an item component). The same
+  for `count`, `holds` and `take`.
 - Item attributes: `count`, `name` (not italic), `rarity`, `glint`, `stack` (1 to 99), `consumable={false}` (can't be
   eaten or drunk), `equippable={false}` (can't be worn), `bound` (can't be dropped, kept on death); a `<written_book
   title author>` holds `<page>`s.
@@ -608,7 +611,8 @@ component pip() {
 - An item component's `state` is per component instance (shared by every stack of it), not per stack.
 - Items in the world: in a container's children, an entity's `<drop share>`, a `<pickup share>` (right-click to take),
   a `<reward>`, a villager's `<trade>` (`<trade><emerald count={2} slot="cost"/><iron_sword slot="result"/></trade>`;
-  an item component as cost takes only its own stacks).
+  a vanilla cost takes item components made of it too; an item component as cost takes only its own stacks: the
+  game's trade costs match exactly).
 
 ### 11.10 Entities
 - An entity element (`<villager>`, `<zombie>`) is placed once with the world. Attributes: `name`, `max_health`, `ai`,

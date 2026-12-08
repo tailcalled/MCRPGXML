@@ -258,7 +258,7 @@ where this file and the design disagree, the design wins and this file lists the
   `Road` or `Map` they are an error saying why (user, 2026-12-07). One that no layout reads is an error of the build
   (LAYOUT.md, "Placement attributes nothing reads").
 - **`layout`** is an ordinary enum param (user, 2026-12-07): `<group>`'s is a `Layout` (`contents route room stack
-  grid scatter overlay`), `<area>`'s an `AreaLayout` (`route cluster`); a component may declare one and pass it on
+  grid scatter overlay`), `<area>`'s an `AreaLayout` (`route village`); a component may declare one and pass it on
   (std's `<fenced>`). On anything else it is an error ("`<map>` takes no `layout`") whose note says how to arrange
   children otherwise or, on a component, how to take the param. The defaults are LANGUAGE.md §8's table, which a test
   reads against the code and the prelude's params (`check::layout_table_tests`).

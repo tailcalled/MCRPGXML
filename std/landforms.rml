@@ -3,13 +3,6 @@
 // `shore`, `ridge`, `river`: see the prelude); this file only composes them.
 // Import with `import "std/landforms.rml";`.
 
-// A little island of firm ground a block or two above the water (in a marsh, with open water all
-// round it; in a lake); what's inside stands on it.
-component islet(size: Size = 5x5 | 6x5 | 5x6, rise: int = 2,
-                children: [Building | Prop | Entity] = []) {
-    <hill rise={rise} size={size}>{children}</hill>
-}
-
 // A pool beside the road: a small, deep lake; what's inside is in its water (drowned, a
 // sunken chest).
 component pool(size: Size = 10x8 | 12x8 | 9x9, depth: int = 3,
