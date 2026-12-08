@@ -1,8 +1,9 @@
 //! The version layer: **every** Minecraft-version-specific number, name and schema.
 //!
-//! Target: Minecraft Java Edition 26.3. Retargeting another version should only touch this
+//! Target: Minecraft Java Edition 26.4. Retargeting another version should only touch this
 //! module (and its tests). Sources for every value are in `docs/research/minecraft-tech.md`;
-//! tags there: [JAR] read from the 26.3 jar, [SERVER] confirmed on the 26.3 dedicated server.
+//! tags there: [JAR] read from the jar, [SERVER] confirmed on the dedicated server (each says
+//! which version it was checked on; facts checked on 26.3 were rechecked for 26.4 where 26.4 changed).
 //!
 //! - this file: version numbers, folder and file names, pack.mcmeta, game rule names;
 //! - [`block_states`]: every block's state properties, and how a quarter turn changes them;
@@ -16,6 +17,15 @@
 //! - [`server`]: the recommended `server.properties` for dedicated servers;
 //! - [`structure`]: structure templates (`.nbt`) and the `place template` command;
 //! - [`registries`]: the vanilla block, item, entity, sound, particle, effect and biome ids.
+
+/// `include_str!` of a file in this version's generated data folder (`data/26.4/`, the same as
+/// [`DATA_DIR`], which a test checks; `scripts/gen-registries.sh` and `rmlc gen-colors` write it).
+/// The one place in the code that names the folder of the data files compiled in.
+macro_rules! version_data {
+    ($file:literal) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/26.4/", $file))
+    };
+}
 
 pub mod block_states;
 pub mod chunk;
@@ -33,18 +43,24 @@ pub mod text_style;
 pub mod texture_colors;
 
 /// Human-readable target version.
-pub const MC_VERSION: &str = "26.3";
+pub const MC_VERSION: &str = "26.4";
+
+/// The generated data folder (relative to the repository root) that [`version_data!`] reads.
+pub const DATA_DIR: &str = "data/26.4";
+
+/// The renderer's colour table, which `rmlc gen-colors` writes ([`texture_colors`]).
+pub const BLOCK_COLORS_FILE: &str = "data/26.4/block_colors.txt";
 
 /// `DataVersion` stamped on level.dat, SavedData files and every chunk [JAR `version.json`].
-pub const DATA_VERSION: i32 = 5023;
+pub const DATA_VERSION: i32 = 5136;
 
 /// Anvil marker in level.dat `version` [JAR].
 pub const ANVIL_VERSION: i32 = 19133;
 
-/// Data pack format range for pack.mcmeta (26.3 = format 121.0) [JAR, SERVER]. Since 1.21.9
-/// `min_format`/`max_format` replace `pack_format`; an int `max_format` means any minor of 121.
-pub const PACK_MIN_FORMAT: u32 = 121;
-pub const PACK_MAX_FORMAT: u32 = 121;
+/// Data pack format range for pack.mcmeta (26.4 = format 129.0) [JAR `version.json`, SERVER]. Since
+/// 1.21.9 `min_format`/`max_format` replace `pack_format`; an int `max_format` means any minor of 129.
+pub const PACK_MIN_FORMAT: u32 = 129;
+pub const PACK_MAX_FORMAT: u32 = 129;
 
 /// Overworld vertical extent (dimension type `minecraft:overworld`).
 pub const OVERWORLD_MIN_Y: i32 = -64;
@@ -98,7 +114,7 @@ pub fn world_pack_id(dir_name: &str) -> String {
 /// The built-in pack every world enables.
 pub const VANILLA_PACK: &str = "vanilla";
 
-/// Built-in packs that need experimental features; a new 26.3 world lists them as disabled
+/// Built-in packs that need experimental features; a new 26.4 world lists them as disabled
 /// [SERVER], and so do we.
 pub const BUILTIN_DISABLED_PACKS: [&str; 3] = [
     "minecart_improvements",
@@ -106,7 +122,7 @@ pub const BUILTIN_DISABLED_PACKS: [&str; 3] = [
     "trade_rebalance",
 ];
 
-/// `pack.mcmeta` contents for a 26.3 data pack.
+/// `pack.mcmeta` contents for a data pack of this version.
 pub fn pack_mcmeta(description: &str) -> String {
     format!(
         "{{\n  \"pack\": {{\n    \"description\": {},\n    \"min_format\": {PACK_MIN_FORMAT},\n    \"max_format\": {PACK_MAX_FORMAT}\n  }}\n}}\n",
@@ -164,8 +180,19 @@ mod tests {
     fn pack_mcmeta_uses_the_format_range() {
         assert_eq!(
             pack_mcmeta("Demo \"pack\""),
-            "{\n  \"pack\": {\n    \"description\": \"Demo \\\"pack\\\"\",\n    \"min_format\": 121,\n    \"max_format\": 121\n  }\n}\n"
+            format!(
+                "{{\n  \"pack\": {{\n    \"description\": \"Demo \\\"pack\\\"\",\n    \"min_format\": {PACK_MIN_FORMAT},\n    \"max_format\": {PACK_MAX_FORMAT}\n  }}\n}}\n"
+            )
         );
+    }
+
+    #[test]
+    fn data_files_are_this_versions() {
+        assert_eq!(DATA_DIR, format!("data/{MC_VERSION}"));
+        assert_eq!(BLOCK_COLORS_FILE, format!("{DATA_DIR}/block_colors.txt"));
+        let root = env!("CARGO_MANIFEST_DIR");
+        let on_disk = std::fs::read_to_string(format!("{root}/{DATA_DIR}/biomes.txt")).unwrap();
+        assert_eq!(version_data!("biomes.txt"), on_disk);
     }
 
     #[test]

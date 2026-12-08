@@ -180,10 +180,12 @@ mod tests {
         let t = template([2, 3, 1], BlockPos::new(0, 64, 0), &blocks).unwrap();
         assert_eq!(
             Tag::Compound(t).to_snbt(),
-            "{DataVersion:5023,size:[2,3,1],\
-             palette:[{id:\"minecraft:lantern\",properties:{hanging:\"false\"}},{id:\"minecraft:air\"}],\
-             blocks:[{pos:[0,0,0],state:0},{pos:[1,2,0],state:1},{pos:[1,0,0],state:0}],\
-             entities:[]}"
+            format!(
+                "{{DataVersion:{DATA_VERSION},size:[2,3,1],\
+             palette:[{{id:\"minecraft:lantern\",properties:{{hanging:\"false\"}}}},{{id:\"minecraft:air\"}}],\
+             blocks:[{{pos:[0,0,0],state:0}},{{pos:[1,2,0],state:1}},{{pos:[1,0,0],state:0}}],\
+             entities:[]}}"
+            )
         );
     }
 

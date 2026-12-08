@@ -277,7 +277,10 @@ fn unknown_block_in_a_string_literal() {
     one_error(
         r#"inherit property palette.lamp: Block = "soul_lanter";"#,
         &[
-            "unknown block `soul_lanter`: not in the 26.3 `block` registry",
+            &format!(
+                "unknown block `soul_lanter`: not in the {} `block` registry",
+                crate::version::MC_VERSION
+            ),
             "did you mean `soul_lantern`?",
         ],
     );

@@ -61,7 +61,7 @@ def floats(values):
 
 
 def state(block):
-    """`oak_log[axis=x]` as a block state in NBT (26.3 reads a name, or `id` and `properties`)."""
+    """`oak_log[axis=x]` as a block state in NBT (26.3+ reads a name, or `id` and `properties`)."""
     name, _, props = block.partition("[")
     if not props:
         return f'"minecraft:{name}"'
@@ -1988,7 +1988,7 @@ def setup(x1, flight, ferries, port):
         *(f"function xp:s{s}/reset" for s in CLOCKS),
         f"setworldspawn -7 {G + 1} {DESK + 6} 180 0",
         "scoreboard players set #built xp 1",
-        f"say The stations are ready. In Minecraft 26.3: Multiplayer, Direct Connection, localhost:{port}. Type stop here to quit.",
+        f"say The stations are ready. In Minecraft 26.4: Multiplayer, Direct Connection, localhost:{port}. Type stop here to quit.",
     ]
     # Keep the stations and the ways of islands and ferries loaded, also without a player near. They are loaded
     # some ticks after `forceload`, so building waits for that.
@@ -2074,8 +2074,8 @@ def main():
     files = {f"data/xp/function/{name}.mcfunction": "\n".join(lines) + "\n" for name, lines in FUNCTIONS.items()}
     for tag in ("load", "tick"):
         files[f"data/minecraft/tags/function/{tag}.json"] = json.dumps({"values": [f"xp:{tag}"]}) + "\n"
-    # The pack format of 26.3, as in src/version/mod.rs.
-    files["pack.mcmeta"] = json.dumps({"pack": {"description": "Client experiments", "min_format": 121, "max_format": 121}}) + "\n"
+    # The pack format of 26.4, as in src/version/mod.rs.
+    files["pack.mcmeta"] = json.dumps({"pack": {"description": "Client experiments", "min_format": 129, "max_format": 129}}) + "\n"
     for name, content in files.items():
         path = pack / name
         path.parent.mkdir(parents=True, exist_ok=True)

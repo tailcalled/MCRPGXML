@@ -1,6 +1,6 @@
-//! Generates the renderer's colour table (`data/26.3/block_colors.txt`, read by [`super::looks`])
+//! Generates the renderer's colour table (`data/26.4/block_colors.txt`, read by [`super::looks`])
 //! from the game's own textures, read in place from the user's client jar
-//! (`~/.minecraft/versions/26.3/26.3.jar`; nothing is downloaded or copied into the repo).
+//! (`~/.minecraft/versions/26.4/26.4.jar`; nothing is downloaded or copied into the repo).
 //! `rmlc gen-colors` runs it.
 //!
 //! For every block: its blockstate file (`assets/minecraft/blockstates/<id>.json`) names a
@@ -24,7 +24,7 @@ use crate::render::png;
 use crate::zip::Zip;
 
 /// The client jar, relative to the home folder.
-pub const CLIENT_JAR: &str = ".minecraft/versions/26.3/26.3.jar";
+pub const CLIENT_JAR: &str = ".minecraft/versions/26.4/26.4.jar";
 
 /// Hand overrides: `(id, line after the id, why)`. These replace whatever the textures give.
 pub const OVERRIDES: &[(&str, &str, &str)] = &[
@@ -210,13 +210,13 @@ pub fn generate(jar: &[u8], blocks: &[&str]) -> Result<String, String> {
 const HEADER: &str = "\
 # Block colours for the map renderer (`rmlc render`), GENERATED from the game's textures by
 # `rmlc gen-colors` (src/version/texture_colors.rs): each block's top-face texture (from its
-# blockstate and model JSON in the client jar, ~/.minecraft/versions/26.3/26.3.jar, read in
+# blockstate and model JSON in the client jar, ~/.minecraft/versions/26.4/26.4.jar, read in
 # place), averaged (alpha-weighted where translucent; a flower's petals rather than its
 # stem). The shape flag comes from the model's boxes. Lines marked `# hand:` are the hand
 # overrides (`OVERRIDES` there, with the reason: biome-tinted grass and leaves, water, glass
 # kept see-through, entity-drawn heads). Don't edit by hand: change the generator or its
 # overrides and run `cargo run -- gen-colors` again (it reads the jar in under a second).
-# A test checks every id is a 26.3 block.
+# A test checks every id is a 26.4 block.
 #
 # Format: `id #rrggbb [flag...]`. Flags:
 #   a<N>    alpha 0-255 (translucent: water, glass, ice)

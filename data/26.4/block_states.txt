@@ -1,4 +1,4 @@
-# Block-state properties of every 26.3 block that has any, from the data generator's
+# Block-state properties of every 26.4 block that has any, from the data generator's
 # blocks.json report (scripts/gen-registries.sh; do not edit).
 # Format: id prop=default,other,other ... (the default state's value comes first)
 acacia_button face=wall,floor,ceiling facing=north,south,west,east powered=false,true
@@ -106,6 +106,7 @@ brewing_stand has_bottle_0=false,true has_bottle_1=false,true has_bottle_2=false
 brick_slab type=bottom,top,double waterlogged=false,true
 brick_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
 brick_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
+brittle_ice age=0,1,2,3
 brown_banner rotation=8,0,1,2,3,4,5,6,7,9,10,11,12,13,14,15
 brown_bed facing=north,south,west,east occupied=false,true part=foot,head
 brown_candle candles=1,2,3,4 lit=false,true waterlogged=false,true
@@ -125,6 +126,10 @@ bubble_coral_fan waterlogged=true,false
 bubble_coral_wall_fan facing=north,south,west,east waterlogged=true,false
 cactus age=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 cake bites=0,1,2,3,4,5,6
+calcite_pillar axis=y,x,z
+calcite_slab type=bottom,top,double waterlogged=false,true
+calcite_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
+calcite_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
 calibrated_sculk_sensor facing=north,south,west,east power=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 sculk_sensor_phase=inactive,active,cooldown waterlogged=false,true
 campfire facing=north,south,west,east lit=true,false signal_fire=false,true waterlogged=false,true
 candle candles=1,2,3,4 lit=false,true waterlogged=false,true
@@ -337,6 +342,8 @@ hopper enabled=true,false facing=down,north,south,west,east
 horn_coral waterlogged=true,false
 horn_coral_fan waterlogged=true,false
 horn_coral_wall_fan facing=north,south,west,east waterlogged=true,false
+ice_crystal facing=up,north,east,south,west,down waterlogged=false,true
+icicle attached=false,true thickness=tip,tip_merge,frustum,middle,base vertical_direction=up,down waterlogged=false,true
 infested_deepslate axis=y,x,z
 iron_bars east=false,true north=false,true south=false,true waterlogged=false,true west=false,true
 iron_chain axis=y,x,z waterlogged=false,true
@@ -344,7 +351,7 @@ iron_door facing=north,south,west,east half=lower,upper hinge=left,right open=fa
 iron_trapdoor facing=north,south,west,east half=bottom,top open=false,true powered=false,true waterlogged=false,true
 jack_o_lantern facing=north,south,west,east
 jigsaw orientation=north_up,down_east,down_north,down_south,down_west,up_east,up_north,up_south,up_west,west_up,east_up,south_up
-jukebox has_record=false,true
+jukebox has_record=false,true playlist_mode=false,true
 jungle_button face=wall,floor,ceiling facing=north,south,west,east powered=false,true
 jungle_door facing=north,south,west,east half=lower,upper hinge=left,right open=false,true powered=false,true
 jungle_fence east=false,true north=false,true south=false,true waterlogged=false,true west=false,true
@@ -508,6 +515,9 @@ oxidized_copper_trapdoor facing=north,south,west,east half=bottom,top open=false
 oxidized_cut_copper_slab type=bottom,top,double waterlogged=false,true
 oxidized_cut_copper_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
 oxidized_lightning_rod facing=up,north,east,south,west,down powered=false,true waterlogged=false,true
+packed_ice_brick_slab type=bottom,top,double waterlogged=false,true
+packed_ice_brick_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
+packed_ice_brick_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
 pale_hanging_moss tip=true,false
 pale_moss_carpet bottom=true,false east=none,low,tall north=none,low,tall south=none,low,tall west=none,low,tall
 pale_oak_button face=wall,floor,ceiling facing=north,south,west,east powered=false,true
@@ -564,6 +574,12 @@ polished_blackstone_pressure_plate powered=false,true
 polished_blackstone_slab type=bottom,top,double waterlogged=false,true
 polished_blackstone_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
 polished_blackstone_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
+polished_calcite_brick_slab type=bottom,top,double waterlogged=false,true
+polished_calcite_brick_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
+polished_calcite_brick_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
+polished_calcite_slab type=bottom,top,double waterlogged=false,true
+polished_calcite_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
+polished_calcite_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
 polished_cinnabar_slab type=bottom,top,double waterlogged=false,true
 polished_cinnabar_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
 polished_cinnabar_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
@@ -683,6 +699,9 @@ smooth_sandstone_stairs facing=north,south,west,east half=bottom,top shape=strai
 smooth_stone_slab type=bottom,top,double waterlogged=false,true
 sniffer_egg hatch=0,1,2
 snow layers=1,2,3,4,5,6,7,8
+snow_brick_slab type=bottom,top,double waterlogged=false,true
+snow_brick_stairs facing=north,south,west,east half=bottom,top shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=false,true
+snow_brick_wall east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=false,true west=none,low,tall
 soul_campfire facing=north,south,west,east lit=true,false signal_fire=false,true waterlogged=false,true
 soul_lantern hanging=false,true waterlogged=false,true
 soul_wall_torch facing=north,south,west,east

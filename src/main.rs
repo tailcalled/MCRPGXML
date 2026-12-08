@@ -158,14 +158,14 @@ enum Command {
         #[arg(long)]
         part: Option<String>,
     },
-    /// Regenerate the renderer's colour table (data/26.3/block_colors.txt) from the block
+    /// Regenerate the renderer's colour table (data/<version>/block_colors.txt) from the block
     /// textures in the local client jar, read in place (nothing is downloaded or copied).
     GenColors {
-        /// The client jar (default: ~/.minecraft/versions/26.3/26.3.jar).
+        /// The client jar (default: ~/.minecraft/versions/<version>/<version>.jar).
         #[arg(long)]
         jar: Option<PathBuf>,
         /// Where to write the table.
-        #[arg(long, default_value = "data/26.3/block_colors.txt")]
+        #[arg(long, default_value = rml::version::BLOCK_COLORS_FILE)]
         out: PathBuf,
     },
 }

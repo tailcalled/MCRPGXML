@@ -451,7 +451,8 @@ So in vanilla nobody ever stands on a moving happy ghast.
   the server allows flight, they have levitation or a `gravity` of 0 or less. `light[level=0]` in the shaft isn't air, and prevents it. In creative mode neither check is made.
 
 **Pushing players along.** An enchantment with the effect component `minecraft:tick` and the effect `explode`: no damage, `block_interaction: none`, the
-particle `block` of air (the client draws none), the sound `intentionally_empty`, `offset` a little beside the eyes. The push is
+particle `block` of air (the client draws none), the sound `intentionally_empty` (26.3; 26.4 removed it, and the effect's `sound` is
+optional there [JAR 26.4 `ExplodeEffect`], UNVERIFIED that leaving it out is silent), `offset` a little beside the eyes. The push is
 `(1 - distance / (2 radius)) * knockback_multiplier`, away from the middle, where the distance is measured from the feet but the direction to the eyes.
 - To go v per tick, the push must be `v * (1 - 0.546)` on the ground and `v * (1 - 0.91)` in the air (two effects, told apart by `is_on_ground`).
   On 16 blocks, the mannequin ended 0.004 blocks off its place [MEASURED].

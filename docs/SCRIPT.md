@@ -1478,7 +1478,7 @@ of the type pays, as with `take`; a bound item's cost is marked bound like its s
 (name, lore and identity tag), as in chests. Every offer has `maxUses` 2147483647, so it never runs
 out and never needs a restock; it gives no trade experience (the villager never levels up and gains
 no vanilla trades) and its price never changes (`priceMultiplier` 0). A trading villager also gets
-`VillagerData` (its `profession` if it is a 26.3 profession, else `none` with a warning; its type
+`VillagerData` (its `profession` if it is a 26.4 profession, else `none` with a warning; its type
 from the `biome` property when that names a villager type, else `plains`) and `Xp:1`: a villager
 with AI and a job keeps it (`ResetProfession` only resets a novice with 0 xp), and changing jobs
 would throw the offers away [JAR]. A villager without AI never restocks or changes jobs at all
@@ -1590,7 +1590,7 @@ food is still eaten. On the item element (in an item component, its root item):
 consumable={false}>`): the stack removes the base's `consumable`, `food` and `use_remainder`;
 `equippable={false}` means it can't be worn: `equippable` and `glider`. Only components the
 base item has by default are removed; which item has which comes from the data generator
-(`data/26.3/item_uses.txt`, written by `scripts/gen-registries.sh` from its per-item component
+(`data/26.4/item_uses.txt`, written by `scripts/gen-registries.sh` from its per-item component
 reports, which also lists the uses no attribute switches off yet: `death_protection`,
 `jukebox_playable`, `instrument`, `blocks_attacks`, `kinetic_weapon`, `piercing_weapon`). In
 NBT a removed component is `"!minecraft:consumable":{}`, in an item argument

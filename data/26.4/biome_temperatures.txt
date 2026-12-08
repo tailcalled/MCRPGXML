@@ -25,6 +25,7 @@ frozen_ocean 0.0 frozen
 frozen_peaks -0.7
 frozen_river 0.0
 grove -0.2
+ice_caves 0.0
 ice_spikes 0.0
 jagged_peaks -0.7
 jungle 0.95

@@ -1,4 +1,4 @@
-//! Biome temperatures (26.3), from the vanilla data pack (`data/26.3/biome_temperatures.txt`,
+//! Biome temperatures (26.4), from the vanilla data pack (`data/26.4/biome_temperatures.txt`,
 //! written by `scripts/gen-registries.sh`).
 //!
 //! The game freezes water into ice, and lets snow fall and settle, wherever a biome's
@@ -20,7 +20,7 @@ pub const COOL_NOISE: i32 = 8;
 fn table() -> &'static [(&'static str, f32, bool)] {
     static T: OnceLock<Vec<(&'static str, f32, bool)>> = OnceLock::new();
     T.get_or_init(|| {
-        include_str!("../../data/26.3/biome_temperatures.txt")
+        version_data!("biome_temperatures.txt")
             .lines()
             .filter_map(|l| {
                 let mut w = l.split_whitespace();

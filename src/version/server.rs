@@ -1,4 +1,4 @@
-//! The recommended `server.properties` for hosting a map on a 26.3 dedicated server.
+//! The recommended `server.properties` for hosting a map on a 26.4 dedicated server.
 //!
 //! A dedicated server ignores `level.dat`'s game mode and difficulty and uses its own
 //! `server.properties` (research section 8, [SERVER]). We can't write that file for the host:
@@ -7,7 +7,7 @@
 //! which the game never reads, with the lines the map needs; the host copies it next to
 //! `server.jar` (or merges the lines into an existing `server.properties`).
 //!
-//! Every key below is read by 26.3's `DedicatedServerProperties` [JAR].
+//! Every key below is read by `DedicatedServerProperties` [JAR 26.3, rechecked in the 26.4 jar].
 
 use crate::world::level::{Difficulty, GameMode, LevelSettings};
 

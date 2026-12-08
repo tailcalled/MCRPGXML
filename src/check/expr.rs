@@ -2123,8 +2123,9 @@ impl<'a> Checker<'a> {
                     let mut d = Diagnostic::error(
                         span,
                         format!(
-                            "unknown {} `{base}`: not in the 26.3 `{}` registry",
+                            "unknown {} `{base}`: not in the {} `{}` registry",
                             r.noun(),
+                            crate::version::MC_VERSION,
                             r.noun()
                         ),
                     );

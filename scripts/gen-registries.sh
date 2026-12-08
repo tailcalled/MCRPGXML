@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates data/26.3/*.txt: the vanilla registry ids (blocks, items, entity types, sounds,
+# Regenerates data/$VERSION/*.txt (data/26.4/): the vanilla registry ids (blocks, items, entity types, sounds,
 # particles, effects, biomes) the checker validates string literals and vanilla tags against,
 # the block-state properties of every block (block_states.txt, used to rotate blocks), and the
 # components that give items a use (item_uses.txt, removed by `consumable={false}` and the like).
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION=26.3
+VERSION=26.4
 MIN_FREE_MB="${MIN_FREE_MB:-3072}"
 JAVA="${JAVA:-$HOME/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java}"
 GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)"
@@ -31,6 +31,8 @@ fail() { echo "gen-registries: $*" >&2; exit 1; }
 [[ -x "$JAVA" ]] || fail "Java 25 not found at $JAVA (set JAVA=...)"
 command -v jq >/dev/null || fail "needs jq"
 command -v unzip >/dev/null || fail "needs unzip"
+JAR_VERSION="$(unzip -p "$SERVER_DIR/server.jar" version.json | jq -r .id)"
+[[ "$JAR_VERSION" == "$VERSION" ]] || fail "$SERVER_DIR/server.jar is $JAR_VERSION, not $VERSION"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rml-registries.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -71,7 +73,7 @@ reg block_entity_type block_entities
 BLOCKS="$WORK/generated/reports/blocks.json"
 [[ -f "$BLOCKS" ]] || fail "no blocks.json report"
 {
-    echo "# Block-state properties of every 26.3 block that has any, from the data generator's"
+    echo "# Block-state properties of every $VERSION block that has any, from the data generator's"
     echo "# blocks.json report (scripts/gen-registries.sh; do not edit)."
     echo "# Format: id prop=default,other,other ... (the default state's value comes first)"
     jq -r 'to_entries[] | select(.value.properties != null)
@@ -90,7 +92,7 @@ COMPS="$WORK/generated/reports/minecraft/components/item"
 [[ -d "$COMPS" ]] || fail "no item component reports"
 USES='["minecraft:consumable","minecraft:food","minecraft:use_remainder","minecraft:equippable","minecraft:glider","minecraft:death_protection","minecraft:jukebox_playable","minecraft:instrument","minecraft:blocks_attacks","minecraft:kinetic_weapon","minecraft:piercing_weapon"]'
 {
-    echo "# Default components of 26.3 items that give them a use (scripts/gen-registries.sh; do not edit)."
+    echo "# Default components of $VERSION items that give them a use (scripts/gen-registries.sh; do not edit)."
     echo "# Format: item component component ... (without the minecraft: prefix)"
     for f in "$COMPS"/*.json; do
         jq -r --arg id "$(basename "$f" .json)" --argjson uses "$USES" \
@@ -100,7 +102,8 @@ USES='["minecraft:consumable","minecraft:food","minecraft:use_remainder","minecr
 } >"$OUT_DIR/item_uses.txt"
 (( $(wc -l <"$OUT_DIR/item_uses.txt") > 50 )) || fail "item_uses.txt is suspiciously short"
 # Biomes are a data-driven registry: list the vanilla data pack inside the versioned jar.
-INNER="$(ls "$SERVER_DIR"/versions/*/server-*.jar | head -n1)"
+INNER="$SERVER_DIR/versions/$VERSION/server-$VERSION.jar"
+[[ -f "$INNER" ]] || fail "missing $INNER (the bundler unpacks it on the first run of a $VERSION server.jar)"
 unzip -Z1 "$INNER" 'data/minecraft/worldgen/biome/*.json' \
     | sed -e 's#^data/minecraft/worldgen/biome/##' -e 's#\.json$##' | LC_ALL=C sort -u >"$OUT_DIR/biomes.txt"
 [[ -s "$OUT_DIR/biomes.txt" ]] || fail "no biomes found in $INNER"
@@ -109,7 +112,7 @@ unzip -Z1 "$INNER" 'data/minecraft/worldgen/biome/*.json' \
 while read -r b; do
     flat="$(unzip -p "$INNER" "data/minecraft/worldgen/biome/$b.json" | tr -d '\n ')"
     t="$(grep -o '"temperature":[-0-9.]*' <<<"$flat" | head -n1 | cut -d: -f2)"
-    m="$(grep -o '"temperature_modifier":"[a-z]*"' <<<"$flat" | cut -d'"' -f4)"
+    m="$(grep -o '"temperature_modifier":"[a-z]*"' <<<"$flat" | cut -d'"' -f4 || true)" # (most biomes have none)
     echo "$b $t${m:+ $m}"
 done <"$OUT_DIR/biomes.txt" >"$OUT_DIR/biome_temperatures.txt"
 [[ -s "$OUT_DIR/biome_temperatures.txt" ]] || fail "no biome temperatures found in $INNER"

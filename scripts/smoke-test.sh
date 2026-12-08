@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test for the world/datapack back end: generate the demo world, load it on the real
-# Minecraft 26.3 dedicated server, check from the server console that our blocks, block
+# Minecraft 26.4 dedicated server, check from the server console that our blocks, block
 # entities, biomes, entities, game rules and datapack arrived, then stop the server and fail on
 # any warning or error in its log.
 #

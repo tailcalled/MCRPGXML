@@ -3,8 +3,8 @@
 //! `cracked_stone_bricks`). The structure builders (`crate::structure`) ask for a palette
 //! role's stairs, slab or worn variant through these, never by spelling block ids.
 //!
-//! Every function answers only with an id that is in the 26.3 block registry
-//! (`data/26.3/blocks.txt`), or `None`; callers fall back to the block they had. The naming
+//! Every function answers only with an id that is in the 26.4 block registry
+//! (`data/26.4/blocks.txt`), or `None`; callers fall back to the block they had. The naming
 //! rules are Minecraft's (checked against the registry by the tests below), so they live in
 //! the version layer.
 

@@ -1,7 +1,12 @@
 > Copied from the sibling project MCFantasyLife on 2026-11-27. The Minecraft facts apply here;
 > mentions of MCFantasyLife modules or files (src/..., scripts/...) refer to that project, not this one.
 
-# Minecraft Java 26.3: technical facts for the world/datapack generator
+# Minecraft Java 26.4 (and 26.3): technical facts for the world/datapack generator
+
+> **rmlc targets 26.4 since 2026-12-08.** This file was researched on 26.3; section 30 lists what 26.4
+> changed, checked against the 26.4 jar and server, and corrects the sections below where they differ
+> (chunk `status`, per-block biomes, the consume sound). Anything section 30 doesn't mention is a 26.3
+> fact assumed to hold in 26.4.
 
 Researched 2026-11-23. Target: **Java Edition 26.3** ("Wilderness Bound", released 2026-09-15).
 
@@ -18,15 +23,15 @@ Installed versions (`ls ~/.minecraft/versions`): `1.21.4`, `1.21.11` (json only)
 `26.1-snapshot-3` (json only), `26.3`, `26.4-snapshot-10` (json only). 26.4 is in snapshots now, so expect
 another round of format changes soon (see section 7).
 
-Key numbers [JAR, `version.json` in 26.3.jar]:
+Key numbers [JAR, `version.json` in 26.3.jar and in the 26.4 server jar]:
 
-| | 26.3 |
-|---|---|
-| `world_version` (DataVersion) | **5023** |
-| Data pack format | **121.0** (`data_major` 121, `data_minor` 0) |
-| Resource pack format | 97.1 |
-| Protocol | 777 |
-| Java | 25 (`java-runtime-epsilon`) |
+| | 26.3 | 26.4 (target) |
+|---|---|---|
+| `world_version` (DataVersion) | 5023 | **5136** |
+| Data pack format | 121.0 | **129.0** (`data_major` 129, `data_minor` 0) |
+| Resource pack format | 97.1 | 104.0 |
+| Protocol | 777 | 778 |
+| Java | 25 (`java-runtime-epsilon`) | 25 (`java-runtime-epsilon`) |
 
 For comparison: 1.21.4 is DataVersion 4189 and data pack format 61 [JAR]. 26.1 is 4786 / 101.1, and 26.2 is 4903 / 107.1 [WIKI].
 
@@ -219,8 +224,8 @@ default, 1 = gzip, 3 = none, 4 = LZ4, 127 = custom), then the data. Pad the file
 external `c.x.z.mcc` file, flagged by compression type + 128. Entities are stored in separate region files under `entities/`, and POI under `poi/` (this can be omitted).
 
 ### Chunk NBT (26.3) [JAR `SerializableChunkData`, `StateHolder`, `ChunkStatus`; WIKI https://minecraft.wiki/w/Chunk_format]
-Root tags: `DataVersion`, `xPos`, `zPos` (absolute chunk coordinates), `yPos` (-4 for the overworld), **`Status`** (capital S in 26.3,
-for example `"minecraft:full"`), `LastUpdate`, `InhabitedTime`, `sections`, `block_entities`, `Heightmaps`,
+Root tags: `DataVersion`, `xPos`, `zPos` (absolute chunk coordinates), `yPos` (-4 for the overworld), **`Status`** (capital S in 26.3;
+**`status` in 26.4**, section 30; for example `"minecraft:full"`), `LastUpdate`, `InhabitedTime`, `sections`, `block_entities`, `Heightmaps`,
 `block_ticks`, `fluid_ticks`, `PostProcessing`, `structures{starts, References}`, `isLightOn`,
 `blending_data`, `UpgradeData`.
 - Section: `Y` (byte), `block_states{palette, data}`, `biomes{palette, data}`, `BlockLight`, `SkyLight`.
@@ -233,6 +238,7 @@ for example `"minecraft:full"`), `LastUpdate`, `InhabitedTime`, `sections`, `blo
   also loads correctly (that is what we emit).
 - Packing: block indices use `max(4, ceil(log2(paletteLen)))` bits per entry, ordered y*256+z*16+x. Entries do not span longs.
   `data` is omitted if the palette has one entry. Biomes use 4x4x4 cells (64 entries) with `ceil(log2(n))` bits and no minimum (in 26.3).
+  **26.4 stores biomes per block** (4096 entries in block order, same bit rule): section 30.
 - Heightmaps: 256 values in 9-bit entries for a 384-tall world, 7 values per long (37 longs). Values are relative to the world bottom. Types are
   `MOTION_BLOCKING`, `MOTION_BLOCKING_NO_LEAVES`, `OCEAN_FLOOR`, `WORLD_SURFACE` (plus `*_WG` in proto-chunks).
 - Status values in 26.3 [JAR]: `empty`, `structure_starts`, `structure_references`, `biomes`, **`terrain`**
@@ -284,8 +290,8 @@ World and save format:
   `Player` became `singleplayer_uuid`. `generate_features` became `generate_structures` (https://minecraft.wiki/w/Java_Edition_26.1).
 - **26.3:** block state NBT `Name`/`Properties` became `id`/`properties` (chunks *and* structure templates). Chunk status values
   `noise`, `surface` and `carvers` became `terrain`. `level.dat` gained `version_history`. Explorer maps got their own item IDs.
-- **26.4 (snapshots, upcoming):** root `Status` becomes `status`. Biomes are stored per block (4096 entries instead of 64)
-  [WIKI Chunk_format]. **The chunk writer must be versioned.**
+- **26.4:** root `Status` became `status`. Biomes are stored per block (4096 entries instead of 64).
+  Checked against the 26.4 jar and server: section 30.
 - 1.21.x entity and item NBT changes: entity `attributes` and modifier `id` (1.21). Equipment moved to an
   `equipment` compound, and text components in NBT and commands are SNBT instead of JSON, with snake_case
   `click_event`/`hover_event` (1.21.5) (UNCERTAIN details; see https://minecraft.wiki/w/Java_Edition_1.21.5).
@@ -873,7 +879,7 @@ tests that wait on game ticks must set `pause-when-empty-seconds=-1` in `server.
 Item (parses on 26.3 [SERVER]; `consume_seconds:0` is accepted, negative values are rejected):
 ```
 stick[custom_data={fl_ability:'fire_bolt'},
-      consumable={consume_seconds:0,animation:'none',has_consume_particles:false,sound:'minecraft:intentionally_empty'},
+      consumable={consume_seconds:0,animation:'none',has_consume_particles:false,sound:'minecraft:intentionally_empty'},   (26.3; in 26.4 leave `sound` out: section 30)
       use_cooldown={seconds:3,cooldown_group:'fantasylife:fire_bolt'},
       use_remainder={id:'minecraft:stick',components:{'minecraft:custom_data':{fl_ability:'fire_bolt',fl_spent:1b},
                      'minecraft:item_model':'minecraft:blaze_rod','minecraft:use_cooldown':{seconds:3,cooldown_group:'fantasylife:fire_bolt'}}},
@@ -890,7 +896,8 @@ How it runs [JAR: `Item.use`, `Consumable.startConsuming/onConsume`, `ItemStack.
   on the right-click: no eating animation, no hold.
 - `onConsume` fires `CriteriaTriggers.CONSUME_ITEM` **before** shrinking the stack. The trigger exists
   only for a `ServerPlayer`, so **it cannot fire without a real player**, and we could not test it headless.
-  The consume sound always plays, so set `sound` to `minecraft:intentionally_empty`.
+  The consume sound always plays in 26.3, so set `sound` to `minecraft:intentionally_empty` there. **In 26.4 that sound is
+  gone; leave `sound` out, which means no sound** (section 30).
 - **Cooldown:** after a successful use, `use_cooldown` puts the cooldown group on the player's cooldown
   list. `ServerItemCooldowns` sends it to the client, which draws the overlay. `useItem` returns PASS
   while the stack's group is on cooldown, so **reuse is blocked on the server**, not only in the HUD.
@@ -1349,7 +1356,7 @@ lamplighter map (commands in docs/SCRIPT.md, "Testing"), clean logs. The pattern
   `has_consume_particles`, `on_consume_effects`; `UseCooldown` `seconds`, `cooldown_group`;
   `UseRemainder` wraps an `ItemStackTemplate` (`id`, `count`, `components`, the last a
   `DataComponentPatch`, so `"!minecraft:enchantable":{}` removes one there too).
-  `minecraft:intentionally_empty` is a sound event (data/26.3/sounds.txt). [SERVER: the item
+  `minecraft:intentionally_empty` was a sound event in 26.3 (removed in 26.4: section 30). [SERVER: the item
   argument with all of these, in `give` and `item replace`, loads in our functions.]
 - **The trigger**: `ConsumeItemTrigger$TriggerInstance` has `player` and `item` (an
   `ItemPredicate`: `items`, `count`, plus `DataComponentMatchers`' `components` and
@@ -1560,3 +1567,77 @@ to agree with:
 - **Storage as a stack**: `data modify ... list append value {}`, `execute store result storage ... list[-1].a int 1 run ...`,
   `data get ... list[-1].a`, `data remove ... list[-1]` work as they read; `data get` of a list gives its length; a path into an empty list fails.
 - **A macro function** called `with storage` a path that isn't there fails and doesn't run.
+
+## 30. Minecraft 26.4 (2026-12-08) [JAR, SERVER]
+
+rmlc targets 26.4 since 2026-12-08 (26.3 is no longer supported). The wiki's list of changes is in
+`26.4-changes.md`; this section is what was checked against the 26.4 server jar (`server/server.jar`, sha1
+`61082a6d...`, read with `javap` in place) and the 26.4 dedicated server. Everything in sections 1 to 29 that
+this section doesn't mention was checked on 26.3 and is assumed unchanged; the smoke tests and the safety net's
+server run passed on 26.4 with it (below).
+
+Key numbers [JAR `version.json`]: `world_version` **5136**, data pack format **129.0**, resource pack format
+104.0, protocol 778, Java 25 (`java-runtime-epsilon`). A fresh 26.4 world's `level.dat` has
+`Version{Id:5136, Name:"26.4", Series:"main", Snapshot:0b}`, `version:19133`, `version_history:[5136]`, and the
+same fields as 26.3 (section 5) [SERVER].
+
+**Chunk NBT** [JAR `SerializableChunkData`; SERVER: a chunk the server saved after `fillbiome`]:
+- The root status key is **`status`** (lowercase). `Status` is read only from old chunks, through the data
+  fixer.
+- **Biomes are stored per block.** Each section's `biomes{palette, data}` holds 4096 entries, indexed like
+  blocks, `y * 256 + z * 16 + x` (`Strategy.getIndex` with 4 bits per axis). Bit width: `ceil(log2(n))`
+  with **no minimum** (1 to 4 bits linear, 5 to 8 a hash map, above that global ids;
+  `Strategy.createForBiomes`). Entries don't span longs: 1 bit = 64 longs, 2 bits = 128. A section of one
+  biome is written as a palette alone, with no `data`, as before.
+  [SERVER] `fillbiome 0 64 0 2 66 1 minecraft:desert` reported "18 biome entries set" (3x3x2 blocks), and
+  the saved section `Y:4` had palette `[desert, deep_ocean, ocean]` at 2 bits, 128 longs, the first long
+  `0x5555554055555540` (x 0..2 of rows z 0 and 1 are entry 0).
+- A section may also have **`noise_biomes`** (the old 4x4x4 cells, `createForNoiseBiomes`: 2 bits per
+  axis). It is written only for proto-chunks still being generated (`ProtoChunk.getNoiseBiomeChunk`); full
+  chunks saved by the server have none [SERVER]. We don't write it.
+- Natural terrain now saves blended borders per block (the saved ocean sections hold ragged per-block edges),
+  so biome edges are no longer 4-block steps.
+
+**Item components** [JAR `Consumable`]: `consumable.sound` is `optionalFieldOf("sound")` with no default,
+and `emitParticlesAndSounds` plays nothing when it is empty (`LivingEntity.getConsumeSoundOverride` is empty
+for players). So **leaving out `sound` means silence**. `minecraft:intentionally_empty` no longer exists
+(not in the 26.4 `sound_event` registry): a `give` with it is a parse error that fails the **whole function
+file** to load ("Failed to get element minecraft:intentionally_empty from registry minecraft:sound_event",
+seen in the play session's log with a 26.3 build) [SERVER].
+
+**Tooltips wrap** [CLIENT JAR 26.4 `Tooltip`]: with `tooltip_display.split_lines` true (the default), the
+item's name and each lore line are wrapped at **170 GUI pixels** (`Tooltip.MAX_WIDTH`, `Font.split`) at word
+breaks. About 28 to 34 characters of plain text. `split_lines:false` keeps the old one-line behaviour.
+
+**`level.dat` `DataPacks.Disabled`** in a fresh 26.4 world: `minecart_improvements`, `redstone_experiments`,
+`trade_rebalance`, the same as 26.3 [SERVER].
+
+**Game rules and `server.properties`**: every game rule name we write or query (`advance_time`,
+`advance_weather`, `mob_griefing`, `spawn_mobs`, `spawn_phantoms`, `spawn_patrols`, `spawn_wandering_traders`,
+`respawn_radius`, `fire_spread_radius_around_player`, `command_block_output`, `fall_damage`) is in a fresh
+26.4 world's `game_rules.dat` [SERVER]; every `server.properties` key we recommend is read by 26.4's
+`DedicatedServerProperties` [JAR]. Villager types and professions are unchanged [JAR].
+
+**Console commands during start-up** [JAR `DedicatedServer.handleConsoleInputs`, SERVER]: console lines are
+queued and run on the server thread; a line is refused ("Rejecting command '...', server has not started",
+a warning) only if it is handled while there is no level to run it in (`createCommandSourceStack` is null).
+On a fresh world, `say` lines sent right after "Starting minecraft server version" and after "Preparing
+level" were **not** refused: they ran just after "Done". Waiting for "Done" before sending (as
+`scripts/smoke-test.sh` always has) is still the safe order.
+
+**Registries** (`scripts/gen-registries.sh`, `data/26.4/`): additions only, plus two removals: sound
+`intentionally_empty` and particle `item_snowball`. New: blocks (brittle ice, icicle, ice crystal, packed ice
+bricks, snow bricks, calcite and polished calcite sets, chiseled packed ice, chiseled soulshale), the
+`jukebox` block's new `playlist_mode` state, the `freezing` effect and particle, entities `frostbite` and
+`ice_ball`, the `ice_caves` biome (temperature 0.0), music disc "Flurry". The biome JSON still has top-level
+`temperature` and `temperature_modifier`.
+
+**Checked in the game (2026-12-08)** [SERVER]: every `scripts/smoke-test.sh` command in docs/SCRIPT.md (the
+Lamplighter twice, the gallery twice, tiny, and the script, reactive, runtime, place, entity and first-load
+probes) plus the demo world passed on the 26.4 server, with no warning or error in the logs and every function
+loaded; `scripts/net-server.sh` compared 2754 scores with 0 differences; `experiments/client/check.sh` passed
+643 of 643. A world rmlc wrote round-trips: the server re-saved a demo-world chunk with a biome border inside
+its sections (after a `setblock` in it), and its `status` and every section's biome palette and data came out
+bit for bit as we wrote them. The server logs nothing when it data-fixes a chunk, so "no upgrade" rests on that
+round trip and on every stamp (`level.dat`, SavedData files, chunks, entity chunks, structure templates) being
+5136.

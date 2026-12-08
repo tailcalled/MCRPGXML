@@ -1,7 +1,7 @@
-//! The vanilla registry ids of 26.3: blocks, items, entity types, sounds, particles, mob
+//! The vanilla registry ids of 26.4: blocks, items, entity types, sounds, particles, mob
 //! effects and biomes, without the `minecraft:` prefix.
 //!
-//! The lists in `data/26.3/*.txt` (one id per line, sorted bytewise) come from Mojang's data
+//! The lists in `data/26.4/*.txt` (one id per line, sorted bytewise) come from Mojang's data
 //! generator in the local server jar (`scripts/gen-registries.sh`, [JAR]); they are compiled in,
 //! so the checker needs no files at run time. Block states (`lantern[hanging=true]`) are not
 //! checked here: only the block id before `[` (the state properties are in
@@ -47,13 +47,13 @@ impl RegistryKind {
 
     fn data(self) -> &'static str {
         match self {
-            RegistryKind::Block => include_str!("../../data/26.3/blocks.txt"),
-            RegistryKind::Item => include_str!("../../data/26.3/items.txt"),
-            RegistryKind::Entity => include_str!("../../data/26.3/entities.txt"),
-            RegistryKind::Sound => include_str!("../../data/26.3/sounds.txt"),
-            RegistryKind::Particle => include_str!("../../data/26.3/particles.txt"),
-            RegistryKind::Effect => include_str!("../../data/26.3/effects.txt"),
-            RegistryKind::Biome => include_str!("../../data/26.3/biomes.txt"),
+            RegistryKind::Block => version_data!("blocks.txt"),
+            RegistryKind::Item => version_data!("items.txt"),
+            RegistryKind::Entity => version_data!("entities.txt"),
+            RegistryKind::Sound => version_data!("sounds.txt"),
+            RegistryKind::Particle => version_data!("particles.txt"),
+            RegistryKind::Effect => version_data!("effects.txt"),
+            RegistryKind::Biome => version_data!("biomes.txt"),
         }
     }
 

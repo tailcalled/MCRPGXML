@@ -1,12 +1,12 @@
 # Block colours for the map renderer (`rmlc render`), GENERATED from the game's textures by
 # `rmlc gen-colors` (src/version/texture_colors.rs): each block's top-face texture (from its
-# blockstate and model JSON in the client jar, ~/.minecraft/versions/26.3/26.3.jar, read in
+# blockstate and model JSON in the client jar, ~/.minecraft/versions/26.4/26.4.jar, read in
 # place), averaged (alpha-weighted where translucent; a flower's petals rather than its
 # stem). The shape flag comes from the model's boxes. Lines marked `# hand:` are the hand
 # overrides (`OVERRIDES` there, with the reason: biome-tinted grass and leaves, water, glass
 # kept see-through, entity-drawn heads). Don't edit by hand: change the generator or its
 # overrides and run `cargo run -- gen-colors` again (it reads the jar in under a second).
-# A test checks every id is a 26.3 block.
+# A test checks every id is a 26.4 block.
 #
 # Format: `id #rrggbb [flag...]`. Flags:
 #   a<N>    alpha 0-255 (translucent: water, glass, ice)
@@ -146,6 +146,7 @@ brick_slab                       #976253
 brick_stairs                     #976253
 brick_wall                       #976253
 bricks                           #976253
+brittle_ice                      #8baef6 a227
 brown_candle                     #6b4225 small
 brown_candle_cake                #f8dfd6
 brown_carpet                     #724829 flat
@@ -173,6 +174,10 @@ cactus                           #567f2b
 cactus_flower                    #e88c96 plant
 cake                             #f8dfd6
 calcite                          #dfe0dd
+calcite_pillar                   #dddedb
+calcite_slab                     #dfe0dd
+calcite_stairs                   #dfe0dd
+calcite_wall                     #dfe0dd
 calibrated_sculk_sensor          #1c4f65
 campfire                         #2f3746
 candle                           #f0ca98 small
@@ -209,11 +214,13 @@ chiseled_cinnabar                #933737
 chiseled_copper                  #b8654a
 chiseled_deepslate               #363637
 chiseled_nether_bricks           #2e171b
+chiseled_packed_ice              #89a8ee
 chiseled_polished_blackstone     #363139
 chiseled_quartz_block            #e8e3d9
 chiseled_red_sandstone           #b5621f
 chiseled_resin_bricks            #c95419
 chiseled_sandstone               #e0d6aa
+chiseled_soulshale               #214e4f
 chiseled_stone_bricks            #787778
 chiseled_sulfur                  #bbaa5b
 chiseled_tuff                    #5e635b
@@ -488,6 +495,8 @@ horn_coral_block                 #d8c842
 horn_coral_fan                   #ceb73d flat
 horn_coral_wall_fan              #ceb73d flat
 ice                              #92b8fe a190
+ice_crystal                      #c3d8fd plant
+icicle                           #97b8f8 plant
 infested_chiseled_stone_bricks   #787778
 infested_cobblestone             #807f80
 infested_cracked_stone_bricks    #767676
@@ -503,7 +512,7 @@ iron_ore                         #88817b
 iron_trapdoor                    #cbcaca flat
 jack_o_lantern                   #c67718
 jigsaw                           #2d262f
-jukebox                          #5e402f
+jukebox                          #704832
 jungle_button                    #9f7351 flat
 jungle_door                      #af815b
 jungle_fence                     #9d7150 post
@@ -710,6 +719,10 @@ oxidized_cut_copper_slab         #509a7e
 oxidized_cut_copper_stairs       #509a7e
 oxidized_lightning_rod           #5fb695 post
 packed_ice                       #8eb4fa
+packed_ice_brick_slab            #85a6ed
+packed_ice_brick_stairs          #85a6ed
+packed_ice_brick_wall            #85a6ed
+packed_ice_bricks                #85a6ed
 packed_mud                       #8e6b50
 pale_hanging_moss                #5f645e plant
 pale_moss_block                  #6b7069
@@ -773,6 +786,14 @@ polished_blackstone_pressure_plate #353139 flat
 polished_blackstone_slab         #353139
 polished_blackstone_stairs       #353139
 polished_blackstone_wall         #353139
+polished_calcite                 #d9dad9
+polished_calcite_brick_slab      #d4d5d5
+polished_calcite_brick_stairs    #d4d5d5
+polished_calcite_brick_wall      #d4d5d5
+polished_calcite_bricks          #d4d5d5
+polished_calcite_slab            #d9dad9
+polished_calcite_stairs          #d9dad9
+polished_calcite_wall            #d9dad9
 polished_cinnabar                #993a37
 polished_cinnabar_slab           #993a37
 polished_cinnabar_stairs         #993a37
@@ -979,6 +1000,10 @@ smooth_stone_slab                #9f9f9f
 sniffer_egg                      #876944
 snow                             #f9fefe flat
 snow_block                       #f9fefe
+snow_brick_slab                  #eef9f9
+snow_brick_stairs                #eef9f9
+snow_brick_wall                  #eef9f9
+snow_bricks                      #eef9f9
 soul_campfire                    #2f3746
 soul_fire                        #029ba0 plant
 soul_lantern                     #434a5d small

@@ -6,7 +6,7 @@ folder with an embedded datapack. Think "HTML + CSS + Vue for RPG maps": compone
 style properties, a templating layer, and an event-driven script language that compiles to
 mcfunction (or runs at compile time to generate blocks).
 
-Target: **Minecraft Java 26.3**, vanilla only (no mods, no server plugins), adventure mode,
+Target: **Minecraft Java 26.4**, vanilla only (no mods, no server plugins), adventure mode,
 multiplayer with shared quest state (solo must also work).
 
 Status: **design phase.** The language is being worked out against a draft adventure in
@@ -85,11 +85,11 @@ cargo run -- parse examples/lamplighter/map.rml [--dump]   # parse a map and eve
 cargo run -- check examples/lamplighter/map.rml           # resolve + type-check; non-zero only on errors
 cargo run -- explain examples/tiny/map.rml [path]         # expanded tree, with where every value came from
 cargo run -- api [NAME] [--part maps|components]         # std and the prelude as headers (what a map author needs), or one name
-scripts/gen-registries.sh                                 # regenerate data/26.3/ id lists from server.jar
-cargo run -- gen-colors                                   # regenerate data/26.3/block_colors.txt from the local client jar (~/.minecraft)
+scripts/gen-registries.sh                                 # regenerate data/26.4/ id lists from server.jar
+cargo run -- gen-colors                                   # regenerate data/26.4/block_colors.txt from the local client jar (~/.minecraft)
 cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a map to a world folder
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
-scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
+scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.4 server
 #   with --map: --use / --call ID / --expect COND run script functions and wait for conditions (docs/SCRIPT.md, "Testing")
 scripts/coverage.sh [tests | maps [MAP...] | gaps]         # which compiler code the tests and the maps reach (docs/COVERAGE.md); ~10 min, `maps` alone ~2 min
 scripts/smoke-test.sh --map examples/gallery/map.rml --steps   # the coverage gallery, with the checks written beside its areas
@@ -181,8 +181,9 @@ The main session may commit freely to `master` (user-approved). Subagents may co
 
 Never download anything from Mojang (server.jar, assets, etc.); the user does that by hand
 to avoid tripping anti-bot policies. Accepting the EULA is the user's decision, not Claude's.
-The 26.3 server jar lives at `server/server.jar` (git-ignored; copied from MCFantasyLife on
-2026-11-28, sha1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`). The user has accepted the EULA
+The 26.4 server jar lives at `server/server.jar` (git-ignored; put there by the user on 2026-12-08,
+sha1 `61082a6d523bb729ae1e775a0c3c74bdee576c27`); the old 26.3 one is `server/server-26.3.jar` (sha1
+`33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`), kept only for comparisons. The user has accepted the EULA
 (`server/eula.txt`). A smoke-test server and a play session may run side by side; never two of the same kind.
-26.3 needs Java 25; system `java` is 21. Use the launcher's bundled runtime (no install):
+26.4 needs Java 25; system `java` is 21. Use the launcher's bundled runtime (no install):
 `~/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java`

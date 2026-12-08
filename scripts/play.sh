@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Play-test a map: build it into a fresh world, put it in server/, and run the 26.3 server in the
+# Play-test a map: build it into a fresh world, put it in server/, and run the 26.4 server in the
 # foreground with its interactive console. Connect from the Minecraft client to "localhost".
 # Type "stop" (or press Ctrl+C) to quit; rerun the script after changing the sources (the play
 # world is rebuilt every time, so nothing you do in it is kept).
@@ -105,7 +105,7 @@ done <"$WORLD/server.properties.example"
 set_prop level-name "$LEVEL"
 set_prop server-port "$PORT"
 set_prop server-ip 127.0.0.1
-# Bound to 127.0.0.1, so offline mode and no whitelist are safe (26.3 turns the whitelist on).
+# Bound to 127.0.0.1, so offline mode and no whitelist are safe (26.x turns the whitelist on).
 set_prop online-mode false
 set_prop white-list false
 set_prop enable-rcon false

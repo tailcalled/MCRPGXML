@@ -1,4 +1,4 @@
-//! The command, text-component and advancement syntax the script compiler emits (26.3).
+//! The command, text-component and advancement syntax the script compiler emits (26.4).
 //!
 //! The script compiler (`crate::script`) decides *what* runs; this module spells it. Only
 //! syntax that is version-specific or easy to get wrong lives here, each item with its source:

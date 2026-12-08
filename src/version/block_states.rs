@@ -1,10 +1,10 @@
-//! The block-state properties of 26.3 blocks, and how a quarter turn changes them.
+//! The block-state properties of 26.4 blocks, and how a quarter turn changes them.
 //!
-//! `data/26.3/block_states.txt` comes from Mojang's data generator (`blocks.json` report, via
+//! `data/26.4/block_states.txt` comes from Mojang's data generator (`blocks.json` report, via
 //! `scripts/gen-registries.sh`) [JAR]: every block that has properties, each property with its
 //! values, the default first. It is compiled in.
 //!
-//! [`rotate`] turns a state the way vanilla's `BlockState.rotate` does for the 26.3 blocks
+//! [`rotate`] turns a state the way vanilla's `BlockState.rotate` does for the 26.4 blocks
 //! (structure blocks and jigsaws rotate templates the same way). The rules are keyed by
 //! property name, and every value they produce is checked against the block's listed values,
 //! so a rule can never write a state the block doesn't have:
@@ -32,7 +32,7 @@ pub type Properties = Vec<(&'static str, Vec<&'static str>)>;
 fn table() -> &'static BTreeMap<&'static str, Properties> {
     static TABLE: OnceLock<BTreeMap<&'static str, Properties>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        include_str!("../../data/26.3/block_states.txt")
+        version_data!("block_states.txt")
             .lines()
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .filter_map(|l| {

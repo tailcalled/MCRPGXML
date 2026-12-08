@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Client experiments: a flat world with stations that show how some vanilla effects look and feel,
-# to be judged in a real Minecraft 26.3 client. Makes the world and runs the 26.3 server in the
+# to be judged in a real Minecraft 26.4 client. Makes the world and runs the 26.4 server in the
 # foreground (scripts/play.sh does that). Connect to "localhost"; everything else is on the boards
 # in the world. Type "stop" (or press Ctrl+C) to quit. The world is made anew every time.
 #
