@@ -1,0 +1,1 @@
+$summon minecraft:text_display $(x) 62 $(z) {Tags:["fog.sheet"],text:" ",background:822083583,billboard:"vertical",view_range:0.6f,brightness:{sky:15,block:15},transformation:{left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[100f,24f,1f]}}
