@@ -17,22 +17,20 @@ Status: **draft for the user.** From the fog experiment (`experiments/fog/README
   rain and thunder. The boss-bar fog (no registry content) would show a visible bar without a resource pack: not a
   fallback after all.
 
-## Proposal
+## Proposal (revised with the user, 2026-12-08)
 
-- **An inherited property `fog`** on areas (and anything that is a region), a `Fog` enum:
-  `none light medium heavy murk` (names and strengths from the experiment: light 16–96, medium 8–48, heavy 2–24, murk a
-  green-grey 4–32). Inherited like any property, so a whole region shares it. It may follow state
-  (`fog={if lit { Fog.light } else { Fog.heavy }}`), as any reactive value.
-- **The compiler** writes one fog biome per (base biome, fog level) the map uses, and paints them into the chunks it
-  writes; a reactive `fog` repaints the area's chunks with `/fillbiome` when its value changes (spread over ticks, as
-  the experiment's gloom stages did; force-loaded or waiting for the chunks).
-- **A map without `fog` gets no biome registry content and no warning.** One that uses it gets the warning in
-  singleplayer; `rmlc build` says so once, as a note.
-- **Not in this step:** particles and time of day as fog assists (they are scripts already), a map-wide fog by world
-  clock (registry content too; per area covers the need).
-
-## Open questions
-
-1. A fixed set of levels (the enum), or numbers (`fog_start`, `fog_end`, `fog_colour`)? The enum is one obvious way; the
-   numbers are more freedom.
-2. Should the area's sky darken with the fog (the experiment set sky colour and sky fog to match)? I'd say yes, by level.
+- **Params of `<area>`, not inherited properties** (user: inherited properties are for libraries): `fog: real = 0.0` and
+  `dark: real = 0.0`, each 0 (clear) to 1 (heaviest). A library may offer an inherited property of its own and pass it on.
+- **Reals, rounded to steps** (user: easy to interpolate). Each step is a biome, so the compiler rounds to a few steps
+  (say 8); the game's blending at the edges softens them.
+- **Fog and darkness independent** (user: don't couple fog to the sky), but **linked by reading the same state**, as any
+  two reactive values: `<area fog={gloom / 10.0} dark={gloom / 10.0}>`. No events and no new machinery: a reactive
+  attribute value already follows its state.
+- **The compiler** writes one biome per (base biome, fog step, dark step) the map uses: fog start/end distance and colour
+  from `fog`, sky colour and sky fog from `dark`. It paints them into the chunks it writes; when a value changes it
+  repaints the area with `/fillbiome`, spread over ticks (as the experiment's gloom stages), with the chunks loaded or
+  waited for.
+- **A map without `fog` or `dark` gets no biome registry content and no warning.** One that uses them gets the
+  experimental-settings warning in singleplayer (not on a server); `rmlc build` says so once, as a note.
+- **No resource pack.**
+- Not in this step: particles and time of day as assists (scripts already can), a map-wide fog by world clock.
