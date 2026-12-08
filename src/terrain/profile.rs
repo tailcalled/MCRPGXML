@@ -15,7 +15,9 @@
 //!
 //! The profile is computed twice: first from the landforms alone (it shapes the valley the
 //! road runs along), then again with the shaped land as the wish everywhere nothing else is
-//! asked for, so the road follows the ground instead of cutting through it. The result is in
+//! asked for, so the road follows the ground instead of cutting through it (where nothing holds
+//! the road, the shaped land carries the near land's relief under it: [`held`] and
+//! `shape::free_road`, terrain v9). The result is in
 //! whole blocks plus a **slab row** at each step: the one row of road just below a one-block
 //! step gets a bottom slab, so the road never needs a jump and slabs never run along it. A deck is
 //! the exception: it is slabs all along, half a block above the water's level ([`deck_levels`]).
@@ -46,52 +48,21 @@ struct Need {
 /// The road's surface, per route point, in half blocks (`2 * y`; odd values have a bottom slab
 /// on the block below). `ground`, if given, is the land's height along the road, wished for
 /// wherever no landform asks for a level. Where the road is a `deck` (per point; may be shorter) it
-/// wants to be at its [`deck_levels`]. `Err` holds gradient errors.
+/// wants to be at its [`deck_levels`]. Over each stretch in `level` (route indices, inclusive) it
+/// is level, at the ground's mean there as far as the landforms' levels allow (a junction, a gate
+/// standing on the road; not where a landform already holds it). `Err` holds gradient errors.
 pub fn profile(
     route: &[(i32, i32)],
     landforms: &[Landform],
     ground: Option<&[f32]>,
     deck: &[bool],
+    level: &[(usize, usize)],
 ) -> Result<Vec<i32>, Vec<Diagnostic>> {
     let n = route.len();
     if n == 0 {
         return Ok(Vec::new());
     }
-    let index = |k: usize| k.min(n - 1);
-    let mut needs: Vec<Need> = Vec::new();
-    for lf in landforms {
-        // A hill, a mountain or a sea stack beside the road (not holding its area) asks
-        // nothing of it unless the road crosses its top (a sea stack's bridge climbs).
-        let along = match lf.form {
-            Form::Plateau | Form::Peak | Form::Pillar if !lf.wraps_area => match crossed(route, lf)
-            {
-                Some(r) => r,
-                None => continue,
-            },
-            Form::Basin => match over_basin(route, lf, deck) {
-                Some(r) => r,
-                None => continue,
-            },
-            _ => lf.along,
-        };
-        let (hard, level) = match lf.form {
-            f if f.carries_road() => (true, lf.top as f32),
-            Form::Wetland if lf.wraps_area => (false, lf.top as f32),
-            Form::Basin if lf.water && ground.is_some() => (false, lf.top as f32 + 1.0),
-            Form::Sea if lf.wraps_area => (false, LAND as f32),
-            _ => continue,
-        };
-        // (Shallows hold the road low only on what they carry, not their margin: their
-        // stretch, `along`, is abreast of that.)
-        needs.push(Need {
-            from: index(along.0),
-            to: index(along.1),
-            level,
-            hard,
-            form: lf.form,
-            span: lf.span,
-        });
-    }
+    let needs = needs(route, landforms, ground.is_some(), deck);
     let g = 1.0 / RUN as f32;
 
     // Hard requirements, in route order: check the climb between each pair of neighbours.
@@ -158,7 +129,7 @@ pub fn profile(
             fixed[i] = true;
         }
     }
-    let filled = match ground {
+    let mut filled: Vec<f32> = match ground {
         // Soft levels hold over their stretch; elsewhere the land's own height.
         Some(g) => want
             .iter()
@@ -167,6 +138,27 @@ pub fn profile(
             .collect(),
         None => fill_gaps(&want, LAND as f32),
     };
+    // Level stretches: whole blocks, within reach of what is fixed already.
+    for &(a, b) in level {
+        let b = b.min(n - 1);
+        if a > b || fixed[a..=b].contains(&true) {
+            continue;
+        }
+        let (lower, upper) = envelope(&filled, &fixed, g);
+        let lo = lower[a..=b].iter().copied().fold(f32::MIN, f32::max).ceil();
+        let hi = upper[a..=b]
+            .iter()
+            .copied()
+            .fold(f32::MAX, f32::min)
+            .floor();
+        if lo > hi {
+            continue;
+        }
+        let mean = filled[a..=b].iter().sum::<f32>() / (b + 1 - a) as f32;
+        let v = mean.round().clamp(lo, hi);
+        filled[a..=b].fill(v);
+        fixed[a..=b].fill(true);
+    }
 
     // Keep within reach of every hard point (an envelope of slope g around them), then take
     // the largest function of slope at most g below that: hard points stay exact (the
@@ -226,6 +218,63 @@ pub fn profile(
             }
         })
         .collect())
+}
+
+/// Per route point, whether a landform holds the road at a level there (a hard or a soft need: a
+/// crossed hill's or mountain's top, shallows, a marsh's or a shore's water level, a deck over a lake
+/// and its shore). Elsewhere the road is free to follow the land's own relief (terrain v9).
+pub fn held(route: &[(i32, i32)], landforms: &[Landform], deck: &[bool]) -> Vec<bool> {
+    let mut out = vec![false; route.len()];
+    for r in needs(route, landforms, true, deck) {
+        for h in out.iter_mut().take(r.to + 1).skip(r.from) {
+            *h = true;
+        }
+    }
+    out
+}
+
+/// What the landforms ask of the road (see [`profile`]); a lake's level counts only if it is `known`.
+fn needs(route: &[(i32, i32)], landforms: &[Landform], known: bool, deck: &[bool]) -> Vec<Need> {
+    let n = route.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let index = |k: usize| k.min(n - 1);
+    let mut needs: Vec<Need> = Vec::new();
+    for lf in landforms {
+        // A hill, a mountain or a sea stack beside the road (not holding its area) asks
+        // nothing of it unless the road crosses its top (a sea stack's bridge climbs).
+        let along = match lf.form {
+            Form::Plateau | Form::Peak | Form::Pillar if !lf.wraps_area => match crossed(route, lf)
+            {
+                Some(r) => r,
+                None => continue,
+            },
+            Form::Basin => match over_basin(route, lf, deck) {
+                Some(r) => r,
+                None => continue,
+            },
+            _ => lf.along,
+        };
+        let (hard, level) = match lf.form {
+            f if f.carries_road() => (true, lf.top as f32),
+            Form::Wetland if lf.wraps_area => (false, lf.top as f32),
+            Form::Basin if lf.water && known => (false, lf.top as f32 + 1.0),
+            Form::Sea if lf.wraps_area => (false, LAND as f32),
+            _ => continue,
+        };
+        // (Shallows hold the road low only on what they carry, not their margin: their
+        // stretch, `along`, is abreast of that.)
+        needs.push(Need {
+            from: index(along.0),
+            to: index(along.1),
+            level,
+            hard,
+            form: lf.form,
+            span: lf.span,
+        });
+    }
+    needs
 }
 
 /// The route points at which a basin holds the road: where it crosses the basin on a deck, and its shore.
@@ -498,7 +547,7 @@ mod tests {
     #[test]
     fn the_road_runs_at_the_top_of_a_hill_beside_it() {
         let r = route(200);
-        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)], None, &[]).unwrap();
+        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)], None, &[], &[]).unwrap();
         assert_eq!(p[110], 150);
         assert_eq!(p[100], 150);
         assert_eq!(p[130], 150);
@@ -513,7 +562,7 @@ mod tests {
         let r = route(300);
         let hill = lf(Form::Plateau, 200, 220, 85);
         let marsh = lf(Form::Wetland, 0, 220, SEA_LEVEL + 1);
-        let p = profile(&r, &[hill, marsh], None, &[]).unwrap();
+        let p = profile(&r, &[hill, marsh], None, &[], &[]).unwrap();
         assert_eq!(
             p[10],
             2 * (SEA_LEVEL + 1),
@@ -528,7 +577,7 @@ mod tests {
         let r = route(200);
         let a = lf(Form::Plateau, 10, 20, 70);
         let b = lf(Form::Pillar, 30, 40, 90);
-        let e = profile(&r, &[a, b], None, &[]).unwrap_err();
+        let e = profile(&r, &[a, b], None, &[], &[]).unwrap_err();
         assert_eq!(e.len(), 1);
         assert!(e[0].message.contains("too steep"), "{}", e[0].message);
         assert!(e[0].message.contains("climb 20 blocks"), "{}", e[0].message);
@@ -548,17 +597,17 @@ mod tests {
         let mut hill = lf(Form::Plateau, 100, 130, 75);
         hill.min.1 = 14;
         hill.max.1 = 30;
-        let p = profile(&r, std::slice::from_ref(&hill), None, &[]).unwrap();
+        let p = profile(&r, std::slice::from_ref(&hill), None, &[], &[]).unwrap();
         assert!(p.iter().all(|&h| h == 2 * LAND), "{p:?}");
         // Crossing it, the road runs at its top.
         hill.min.1 = 0;
-        let p = profile(&r, &[hill], None, &[]).unwrap();
+        let p = profile(&r, &[hill], None, &[], &[]).unwrap();
         assert_eq!(p[110], 150);
     }
 
     #[test]
     fn nothing_beside_the_road_is_ordinary_land() {
-        let p = profile(&route(50), &[], None, &[]).unwrap();
+        let p = profile(&route(50), &[], None, &[], &[]).unwrap();
         assert!(p.iter().all(|&h| h == 2 * LAND));
     }
 }
