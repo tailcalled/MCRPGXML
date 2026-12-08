@@ -16,7 +16,6 @@ fn expr_with_diags(src: &str) -> (String, Vec<Diagnostic>) {
         diags: &mut diags,
         next_id: &mut next_id,
         open_tags: Vec::new(),
-        in_native: false,
     };
     let e = p.expr();
     let rest_ok = p.at_eof();
@@ -1060,8 +1059,6 @@ fn when_changes_members() {
     when level changes { }
     static when level * 2 + 1 changes { }
     when ready { }
-    when changes { }
-    when changes changes { }
     for s in children { when s.level changes { } }
 }",
     );
@@ -1079,13 +1076,22 @@ fn when_changes_members() {
             ("level".to_string(), true, false),
             ("(+ (* level 2) 1)".to_string(), true, true),
             ("ready".to_string(), false, false),
-            // `changes` is a word only after the value: here it is the value.
-            ("changes".to_string(), false, false),
-            ("changes".to_string(), true, false),
             ("(. s level)".to_string(), true, false),
         ]
     );
     assert!(!errors("component c() { <record/> when x changes ; }").is_empty());
+    // `changes` is a keyword: no name, not even the value of a `when`.
+    assert!(
+        errors("component c() { <record/> let changes: int = 1; }")
+            .iter()
+            .any(|d| d.contains("`changes` is a keyword"))
+    );
+    // Nor is `on`, after a `.` too.
+    assert!(
+        errors("component c() { <record/> fn f() { x.on = true; } }")
+            .iter()
+            .any(|d| d.contains("`on` is a keyword"))
+    );
 }
 
 #[test]

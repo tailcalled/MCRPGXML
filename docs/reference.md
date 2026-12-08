@@ -12,7 +12,7 @@ Code blocks marked `rml` are complete files that `rmlc check` accepts (a test ru
 - A **map project** is a folder of `.rml` files. `rmlc build <root>.rml --out <dir> [--seed N]` compiles the root file
   and everything it imports. The same sources and seed give a byte-identical world.
 - The **root file** holds exactly one component whose root element is `<map>`: that is the map. More than one is an
-  error.
+  error (`rmlc check` says so).
 - A file is a list of **declarations**: `import`, `component`, `enum`, `style`, `inherit property`, `test`. Markup
   appears only inside a component (or test) and as values in expressions.
 - **Imports**: `import "path.rml";` at the top of a file, relative to that file. A file sees its own declarations, then
@@ -32,9 +32,8 @@ Code blocks marked `rml` are complete files that `rmlc check` accepts (a test ru
   `PascalCase` (a convention, not enforced).
 - **Script keywords** can't be names anywhere in script (declarations, params, members after `.`, named arguments,
   events, speakers): `import as component fn pub static state let if else for in is while return wait until fork
-  parallel cutscene emit on bubble when test style extends enum inherit property choose true false none native exclusive
-  queued restarting concurrent`. Exceptions: `on` is a member name after `.` (`lever.on`); `changes` is a word only
-  right after a `when` value. Markup tag and attribute names may be any word.
+  parallel cutscene emit on bubble when changes test style extends enum inherit property choose true false none native
+  exclusive queued restarting concurrent`. Markup tag and attribute names may be any word.
 - **Template words** (`for in if elif else endif endfor pick or endpick weight`) are special only inside `{% %}`.
 - **Numbers**: `3`, `-1`; reals `0.25` (two decimals are kept; more are floored). `1..5` is a range, not a real.
 - **Durations**: `10t` (ticks, 20 a second), `2s`, `5m`, `1h`, combined largest first, each unit once, decimals only in
@@ -70,7 +69,7 @@ component porch() {
 - Children fill the component's `children` param; a child with `slot="name"` fills the param `name` instead
   (`<iron_sword slot="mainhand"/>`, `<nell slot="keeper"/>`). A param of element type may also be given as an attribute
   (`cost={<emerald count={2}/>}`); giving it both ways is an error.
-- **Fixed attributes** on every element: `ref`, `id`, `slot`, `style`, `layout`, `on:event`. No param may use these names.
+- **Fixed attributes** on every element: `ref`, `id`, `slot`, `style`, `on:event`. No param may use these names.
 - **Templates** (decided when the map is compiled, except a reactive `{% if %}`, section 9):
   - `{% for i in 0..n %} ... {% endfor %}`; `..=` includes the end; `{% for x in list %}` over a list (`x: T` gives its type).
   - `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`.
@@ -103,14 +102,15 @@ component porch() {
   after `->`. A component name is also a type (`children: [step]`, `ref lighthouse`).
 - **Blueprint and instance**: an element type `T` is **markup to place** (a param, a slot, `children`, an element
   value); `ref T` is **an element in the world** (from `ref=`, `#id`, `here`, `T.all`, `x.children`, a handler's element,
-  an event's `by`). Only instances have members (`lamp.on`, `boss.health`); only blueprints are placed (`{x}`). Writing
+  an event's `by`). Only instances have members (`lamp.lit`, `boss.health`); only blueprints are placed (`{x}`). Writing
   one where the other is expected is an error. A type may hold both (`Item | ref Item`); test which before use.
 - **`x is T`** tests markup, **`x is ref T`** an element in the world, against a component, a record type or a kind. It
   narrows `x` where it holds (`if`, `while`, the right of `&&`, `{% if %}`). In code that runs in the game only `is ref T`
   works. The left side of `is` is a single name or member chain.
 - **Implicit conversions**, the only ones: `int` to `real`; a string literal to an enum value (`side="left"`) or a
-  Minecraft id (`"oak_planks"`, `"lantern[hanging=true]"`); a `bool?` as a condition (none is false). **Items are bare
-  names** in scripts: `player.has(bread)`, `party.give(lamp_oil)`; `"bread"` there is an error.
+  Minecraft id (`"oak_planks"`, `"lantern[hanging=true]"`, `"bread"` where an `ItemType` is expected). A `bool?` is not
+  a `bool`: write `x == true` (false when none). **Item types** are also bare names in scripts: `player.has(bread)`; an
+  item component only so: `party.give(lamp_oil)`.
 - **Optional values** (`T?`):
   - Reads through an optional are optional: `by.health` is `int?` when `by` may be none.
   - Actions need `?.`: `by?.effect("slowness")`, `player?.give(bread)`; `f(x?)` calls `f` only if `x` is there.
@@ -160,7 +160,7 @@ component lamp(height: int = 3~5, lit: bool = false) -> Prop {
   type name (`quest_journal.open()`). `static for` doesn't exist.
 - A policy word (`exclusive`, `queued`, `restarting`, `concurrent`) goes right before `fn`, `on` or `when`, after `pub`
   and `static` (section 11.3).
-- **`ref="name"`** on an element of the component's markup names it in that component's code and markup (`lamp.on`,
+- **`ref="name"`** on an element of the component's markup names it in that component's code and markup (`lamp.lit`,
   `sound(lamp, ...)`). Refs are lexical: only the component that writes the `ref` sees it.
 - **Name lookup**, innermost first: locals, then the component's params, state, `let`s, refs and functions, then
   declarations (the file's own, then its imports), then the prelude. A ref named `lantern` hides the item `lantern` in
@@ -177,7 +177,8 @@ component lamp(height: int = 3~5, lit: bool = false) -> Prop {
   runtime code or a build is an error.
 - **Component names as values**: an item component is an `ItemType` (`party.has(oswins_lantern)`); a record type
   gives `T.all`; a type name reaches `pub static` members.
-- `enum Name { a, b }` declares an enum. `test "name" { markup statements }` declarations are checked but **never run**.
+- `enum Name { a, b }` declares an enum. `test "name" { markup statements }` declarations are checked but **never run**. A test's markup
+  is one element of any kind (`<lamp ref="l"/>`, an `<area>`); it needs no `<map>` around it.
 
 ## 6. Properties
 
@@ -211,8 +212,9 @@ component m() {
   - `road` (a road design) and `road.*`: `width lanes border mix mix_share winding thing every side`.
 - An undeclared attribute that is no near-miss is a **placeholder property**: a warning, and it does nothing (the
   examples' `light`, `time`, `weather` are such). A near-miss of a known name is an error with "did you mean".
-- **Placement properties** `side`, `at`, `facing`, `weight` may be written on any element; the parent's layout reads
-  them (section 8).
+- **Placement properties** `side`, `at`, `facing`, `weight` may be written on any element that stands in the world; the
+  parent's layout reads them (section 8). On an item, drop, trade, lore, page, record, road design or the map they are
+  an error.
 
 ## 7. Compile time and runtime
 
@@ -244,7 +246,8 @@ There are no coordinates. Where an element sits in the tree is where it stands i
 - `at="road_entry"` / `at="road_exit"` put a thing first / last along the area's road, across it (a gate).
 - An `<area>` inside another area (or a site along a route) is a **side path**: a short winding path off the road on
   its `side`, its children along it, the last one at its end.
-- `<turn dir="left" angle={45}/>` (90 by default) or `<turn align="nearest"/>` (`left`, `right`: to the block grid)
+- `<turn dir="left" angle={45}/>` (90 by default), `<turn angle={-45}/>` (signed: negative is left) or
+  `<turn align="nearest"/>` (`left`, `right`: to the block grid)
   between areas, or between things along an area's road, turns the route. A route that runs into itself, or comes back
   within 10 blocks of itself, is a build error naming the turn to change.
 - `<spawn/>` (at most one per map) is where players start, facing its front; without one, at the start of the road.
@@ -253,21 +256,22 @@ There are no coordinates. Where an element sits in the tree is where it stands i
   stands along it. `<area walls="palisade">` encloses it.
 
 ### 8.2 Layout words
-`layout="..."` on a container. Each element has a default; native elements accept only the layouts they implement (an
-error lists them). Without a default, children are packed in rows.
+`layout` is a param like any other: `<group>` takes a `Layout` (`contents` if left out), `<area>` an `AreaLayout`
+(`route` or `cluster`). A component may take a `layout` param and pass it on (std's `<fenced layout="overlay">`).
+Other elements arrange their children themselves, and writing `layout` on them is an error: `<map>` along its route,
+`<building>` and `<wing>` by the building generator (floors stacked, cellars below, wings, stairs, shell), `<floor>`
+and `<roof>` into rooms by `weight` (inner walls and doors), `<room>` at its spots; the rest in rows.
 
-| Layout | Places children | Default of |
+| Layout | Places children | On |
 |---|---|---|
-| `route` | along a road, in order, by `side` | `<map>`, `<area>` |
-| `cluster` | round the first child (a square), biggest first, a street to the gate and a lane to each door | (`<area layout="cluster">`, std's `<village>`) |
-| `building` | floors stacked, cellars below, wings, stairs, shell | `<building>`, `<wing>` |
-| `floor` | the floor divided into rooms by `weight`, with inner walls and doors | `<floor>`, `<roof>` |
-| `room` | at named spots (`at="wall"`...), keeping doors and stairs free | `<room>`; `<group layout="room">` |
-| `stack` | on top of each other, centred | |
-| `contents` | not at all: the children join the parent's layout | `<group>` |
-| `grid` | in equal cells (`spacing`, `jitter` on the group) | |
-| `scatter` | at random free spots, a block apart | |
-| `overlay` | each child gets the whole space of a build's `<group layout="room">`, avoiding earlier ones | |
+| `route` | along a road, in order, by `side` | `<area>` (its default), `<group>` |
+| `cluster` | round the first child (a square), biggest first, a street to the gate and a lane to each door | `<area>` (std's `<village>`) |
+| `room` | at named spots (`at="wall"`...), keeping doors and stairs free | `<group>`; what `<room>` does |
+| `stack` | on top of each other, centred | `<group>` |
+| `contents` | not at all: the children join the parent's layout | `<group>` (its default) |
+| `grid` | in equal cells (`spacing`, `jitter` on the group) | `<group>` |
+| `scatter` | at random free spots, a block apart | `<group>` |
+| `overlay` | each child gets the whole space of the build whose markup group it is, avoiding earlier ones | `<group>` |
 
 - `<group layout="room" size={3x2}>` is a fixed space: what doesn't fit is an error.
 - Things that don't fit are an error saying how much is missing. Records, quests, items, drops, trades take no space.
@@ -324,8 +328,9 @@ placed element (`none` if dropped). Not areas, landforms or turns. Details: `rml
 front at -z; layout measures what it drew and turns and places it. `box.set(x, y, z, block, facing: "west")`,
 `box.clear`, `box.fill`, `box.mark("name", x, y, z)` (a spot for `at=`, clicks and `here`). Its markup's children (a
 `<group layout="room">`) stand on what it draws. Limits: 10 000 iterations per loop, 1 000 000 statements, 200 000
-blocks, coordinates within ±256. `fn build(box: Box, ground: Ground)` runs once the ground is there (`box.size` is the
-room it got). Attachments (`build(box, shell)`) and road designs (`build(box, roads)`): `rmlc api`, part 2.
+blocks, coordinates within ±256; `rmlc build --limit name=N` raises a limit whose hitting is an error or a warning
+(`--help` lists them; a warning that cuts something off names its limit). `fn build(box: Box, ground: Ground)` runs
+once the ground is there (`box.size` is the room it got). Attachments (`build(box, shell)`) and road designs (`build(box, roads)`): `rmlc api`, part 2.
 
 ## 9. State and reactivity
 
@@ -358,9 +363,9 @@ component cat_spot() {
   something the runtime can't watch (`player.holds`, `party.near`, `party.random()`) is an error saying so. `chance()`
   there draws at compile time.
 - A runtime `{% if %}` where the world can't change afterwards (an item's name, an item a script gives) is an error.
-- **Block state**: a lever's `on` and a door's, trapdoor's or fence gate's `open`. As an attribute it is how the block
-  starts (`<lever on/>`) or a value it follows (`<oak_door open={gate_open}/>`). In code, `lever.on` reads it (players
-  change it too) and `lever.on = true;` sets it; the last writer wins. An `on:use` handler runs after the block has
+- **Block state**: a lever's `powered` and a door's, trapdoor's or fence gate's `open`. As an attribute it is how the
+  block starts (`<lever powered/>`) or a value it follows (`<oak_door open={gate_open}/>`). In code, `lever.powered` reads
+  it (players change it too) and `lever.powered = true;` sets it; the last writer wins. An `on:use` handler runs after the block has
   moved. Redstone isn't followed.
 - **Containers** `<chest locked>` can't be opened until `x.unlock()`; `x.lock()` again. A reactive `locked={c}` follows
   `c`. Rooms, floors and buildings: `lock_doors()` / `unlock_doors()` (iron doors in their place).
@@ -414,23 +419,29 @@ component cat_spot() {
 ### 11.2 Events and handlers
 - Bind an element's event to a function: `<lever on:use={pull}/>`. The function may take the element first (a param
   it fits), then any prefix of the event's values: `fn hit(boss: ref Entity, by: ref Entity?, amount: real)`.
-- `on name(params) { }` as a member handles an event arriving at this component (custom events from its markup; the
-  broadcasts `start` and `join`).
+- `on name(params) { }` as a member handles an event arriving at this component: custom events from its markup,
+  `pickup`, and the broadcasts `start` and `join`. The other built-in events run only what is bound on their element:
+  `on use { }` as a member, or `bubble use;`, is an error (unless a component
+  sends a custom event of that name with `emit`).
+- Events are not declared: a component sends what it `emit`s and what it `bubble`s (`rmlc api` lists them). Binding an
+  event the element never sends is an error listing what it does send: the built-in events of its kind (the
+  "Sent by" column) and the custom events of its component and of components written inside it. `start` and `join`
+  can't be bound.
 - Events **start** their handlers and don't wait for them. A started handler runs at once, up to its first wait, then
   the event goes on.
 
-| Event | When | `player` |
-|---|---|---|
-| `talk`, `use` | a right-click on the element (an NPC, a block, a prop); `use` on an item component's root item: using the item | who clicked |
-| `enter`, `leave` | a player comes into / leaves the element's space (room, floor, area); checked every 10 ticks | that player |
-| `pickup` | a `<pickup>` is taken; goes on outward like an `emit` | who took it |
-| `hurt(by, amount)` | an entity loses health; checked every 5 ticks, several hits between checks are one | the attacker, if a player |
-| `death(by)` | an entity dies | the attacker, if a player |
-| `spawn` | a spawner or `spawn_near` makes the entity | none |
-| `tick` | every `tick={1s}` of the entity | none |
-| `start` | once per world, on the first tick with a player online (every `on start`) | none |
-| `join(first)` | a player joins the map; `first` on their first join (every `on join`) | who joined |
-| custom (`emit`) | section 11.7 | maybe (`Player?`) |
+| Event | When | Sent by | `player` |
+|---|---|---|---|
+| `talk`, `use` | a right-click on the element; `use` on an item component's root item: using the item | entities, places, buildings, props; `use` also items | who clicked |
+| `enter`, `leave` | a player comes into / leaves the element's space; checked every 10 ticks | places (areas, rooms, floors), buildings, props | that player |
+| `pickup` | a `<pickup>` is taken; goes on outward like an `emit` | a `<pickup>` and what holds it | who took it |
+| `hurt(by, amount)` | an entity loses health; checked every 5 ticks, several hits between checks are one | entities | the attacker, if a player |
+| `death(by)` | an entity dies | entities | the attacker, if a player |
+| `spawn` | a spawner or `spawn_near` makes the entity | entities | none |
+| `tick` | every `tick={1s}` of the entity | entities | none |
+| `start` | once per world, on the first tick with a player online | `on start` members | none |
+| `join(first)` | a player joins the map; `first` on their first join | `on join` members | who joined |
+| custom (`emit`) | section 11.7 | its component | maybe (`Player?`) |
 
 - `player` is `Player?` (may be none) in handlers marked none above, in `pub fn`s, custom-event handlers and `when`
   blocks, and anywhere after a wait (the player may have left). There, actions need `player?.x(...)` or a check. A
@@ -601,8 +612,9 @@ component pip() {
 
 ### 11.10 Entities
 - An entity element (`<villager>`, `<zombie>`) is placed once with the world. Attributes: `name`, `max_health`, `ai`,
-  `invulnerable`, `dormant` (still and unhurtable until `wake()`), `bossbar`, `effects={[effect("speed")]}`,
-  `tick={1s}`, equipment as slot children (`<iron_sword slot="mainhand"/>`), `<drop share>`, `<trade>`: `rmlc api`.
+  `invulnerable`, `dormant` (still and unhurtable until `wake()`), `bossbar` (a `BarColour`), `profession` (a
+  `Profession`), `effects={[effect("speed")]}`, `tick={1s}`, equipment as slot children (`<iron_sword
+  slot="mainhand"/>`), `<drop share>`, `<trade>`: `rmlc api`.
 - In code: `boss.health`, `boss.alive`, `boss.wake()`, `boss.teleport_to(x)`, `boss.look_at(x)`, `boss.effect(...)`,
   `boss.set_max_health(n)`, `boss.show_name(text)`.
 - `<spawner respawn={30s} leash={16} trigger="near">` holds one entity element per mob (a slot); a dead mob is made
@@ -650,8 +662,7 @@ What an author meets most:
   children packed beside it. A tag or attribute one letter off a known one is an error with "did you mean".
 - "can't go here": a child whose kind its parent doesn't take; the note lists what is allowed.
 - "`x` may be none": an action on an optional (section 4); the notes give `x?`, `x ?? d` and a check.
-- "can wait, so it may be started again while it runs": add a policy (section 11.3).
-- "an `ItemType` is a bare name, not a string literal": `player.has(bread)`.
+- "can wait, so it may be started again while it runs: say what happens then": add a policy (section 11.3).
 - "is markup to place, so it has no ...": a blueprint used as an instance; put a `ref` on the placed element.
 - "only known at runtime": `T.all`, state or a runtime value where the compiler needs a value now.
 - "places itself": a component with the name of the vanilla id it wraps; rename it.

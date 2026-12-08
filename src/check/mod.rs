@@ -122,6 +122,9 @@ pub struct Checked {
     /// What each user function's body does that matters to a reactive value calling it
     /// (docs/SCRIPT.md, "Reactive sources"), by (component, function name).
     pub fn_reads: BTreeMap<(CompId, String), FnReads>,
+    /// The custom events each user component sends to where it is placed: its `emit`s and
+    /// what it passes on with `bubble`, transitively (events have no declarations).
+    pub sends: BTreeMap<CompId, Vec<String>>,
 }
 
 impl Checked {
@@ -310,7 +313,6 @@ pub enum AttrTarget {
     Id(String),
     Slot(String),
     Style,
-    Layout,
     /// `on:event`; the bound function is in `handlers`.
     Handler(String),
     /// A param of the element the component spreads its `..rest` onto (`door` on
@@ -367,9 +369,6 @@ pub enum Conversion {
     Registry(RegistryKind, String),
     Event(String),
     IntToReal,
-    /// A `bool?` read used as a condition (`if by.alive`, `if player?.holds(x)`): none
-    /// counts as false.
-    AbsentFalse,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -419,6 +418,7 @@ pub fn check(mut program: Program) -> Checked {
         tables: out.tables,
         ids: out.ids,
         fn_reads: out.fn_reads,
+        sends: out.sends,
     }
 }
 
@@ -473,6 +473,7 @@ struct Output {
     ids: BTreeMap<String, ElementRef>,
     diags: Vec<Diagnostic>,
     fn_reads: BTreeMap<(CompId, String), FnReads>,
+    sends: BTreeMap<CompId, Vec<String>>,
 }
 
 /// One placeholder warning per name, at its first use; later uses are counted.
@@ -515,6 +516,10 @@ pub(crate) struct Checker<'a> {
     ended: BTreeMap<String, flow::Ended>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
+    /// A value from the state given to a param (component, param, whether it matters to the
+    /// `build` or to the markup, the error): an error once the names show the component reads
+    /// it there ([`Checker::check_param_reaches`]).
+    pending_param_reads: Vec<(CompId, String, bool, Diagnostic)>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
     /// goes before `.` or as a call argument, and for chains, whose outermost link is optional.
     pos_next: flow::Pos,
@@ -536,6 +541,8 @@ pub(crate) struct Checker<'a> {
     reactive: Vec<(FileId, &'a ast::Expr)>,
     /// Every user function's findings ([`sources`]), once computed.
     fn_reads: BTreeMap<(CompId, String), FnReads>,
+    /// [`Checked::sends`], filled by [`events`].
+    sends: BTreeMap<CompId, Vec<String>>,
 }
 
 impl<'a> Checker<'a> {
@@ -559,6 +566,7 @@ impl<'a> Checker<'a> {
             effects: None,
             ended: BTreeMap::new(),
             pending_events: Vec::new(),
+            pending_param_reads: Vec::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
             places: Vec::new(),
@@ -566,6 +574,7 @@ impl<'a> Checker<'a> {
             text_place: None,
             reactive: Vec::new(),
             fn_reads: BTreeMap::new(),
+            sends: BTreeMap::new(),
         }
     }
 
@@ -576,10 +585,12 @@ impl<'a> Checker<'a> {
         self.resolve_rests();
         self.check_all_markup();
         self.check_scripts();
+        self.check_param_reaches();
         self.check_reactive_sources();
         self.check_events();
         self.check_policies();
         self.check_placements();
+        self.check_one_map();
         self.check_unread_params();
         self.finish_placeholders();
     }
@@ -610,6 +621,7 @@ impl<'a> Checker<'a> {
             ids: self.ids.into_iter().map(|(k, (r, _))| (k, r)).collect(),
             diags: self.diags,
             fn_reads: self.fn_reads,
+            sends: self.sends,
         }
     }
 

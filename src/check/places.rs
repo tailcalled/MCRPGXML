@@ -69,7 +69,7 @@ pub enum Reapply {
     Container,
     /// A container's `locked` (`data modify block ... lock`).
     Lock,
-    /// A block's own state (`on`, `open`: `setblock ... strict`).
+    /// A block's own state (`powered`, `open`: `setblock ... strict`).
     BlockState,
 }
 
@@ -497,7 +497,7 @@ pub fn table() -> Vec<Row> {
             w.attr(Block, "locked").unwrap_or(Sink::Whole),
         ),
         row(
-            "a lever's `on`; a door's, trapdoor's or fence gate's `open`",
+            "a lever's `powered`; a door's, trapdoor's or fence gate's `open`",
             w.attr(Block, "open").unwrap_or(Sink::Whole),
         ),
         row(

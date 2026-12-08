@@ -112,7 +112,7 @@ fn a_turn_first_starts_the_road_that_way_and_align_snaps_to_the_grid() {
     let src = "component m() { <map title=\"t\">\
         <turn dir=\"right\"/>\
         <area length={20}/>\
-        <turn dir=\"left\" angle={30}/>\
+        <turn angle={-30}/>\
         <area length={30}/>\
         <turn align=\"nearest\"/>\
         <area length={30}/>\
@@ -130,7 +130,8 @@ fn a_turn_first_starts_the_road_that_way_and_align_snaps_to_the_grid() {
                 .expect("in the map road");
             direction(road, k, areas[i].road.len() - 1)
         };
-        // South first (players face it: yaw 0), then 30 degrees left of south (south-east),
+        // South first (players face it: yaw 0), then 30 degrees left of south (south-east: a
+        // signed angle needs no `dir`),
         // then back onto the grid (south), and `align` on the grid does nothing.
         assert_eq!(l.spawn_yaw, 0.0);
         let (dx, dz) = dir(0);

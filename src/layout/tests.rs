@@ -416,8 +416,8 @@ fn an_area_inside_an_area_is_a_side_path_away_from_the_road() {
 /// play-test: the dead orchard), and a shorter last row still spreads over the whole width.
 #[test]
 fn an_overlay_grid_balances_its_rows() {
-    let plot = "component plot(children: [Prop] = []) {\
-                <group layout=\"room\">{children}</group>\
+    let plot = "component plot(layout: Layout = Layout.room, children: [Prop] = []) {\
+                <group layout={layout}>{children}</group>\
                 fn build(box: Box) { for x in 0..34 { box.set(x, 0, 0, \"oak_fence\"); \
                 box.set(x, 0, 17, \"oak_fence\"); } } }";
     for (n, want) in [(6, [3, 3].as_slice()), (5, [3, 2].as_slice())] {

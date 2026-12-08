@@ -19,7 +19,7 @@ use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
 
 /// Attribute names with a fixed meaning; no component may declare a param with these names.
-pub const FIXED_ATTRS: [&str; 5] = ["ref", "id", "slot", "style", "layout"];
+pub const FIXED_ATTRS: [&str; 4] = ["ref", "id", "slot", "style"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Origin {

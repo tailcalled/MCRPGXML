@@ -115,7 +115,7 @@ fn a_check_holds_while_nothing_has_a_side_effect() {
             // Pure calls (through functions checked later), locals, reads, random draws.
             "if X != none { k = double(X); k = twice(k); let z = X; z += 1; k = X + z; }",
             "if X != none { let r = 1~6; if chance(0.5) { k = X + r; } }",
-            "if X != none { if player?.has(emerald) { k = X; } }",
+            "if X != none { if player?.has(emerald) == true { k = X; } }",
             "if X != none { for i in 0..3 { k += X; } k = X; }",
             // The value that is assigned is computed before the assignment.
             "if X != none { y = X + 1; }",

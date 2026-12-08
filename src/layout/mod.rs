@@ -864,13 +864,17 @@ impl<'c> Measurer<'c> {
                 let built = Item::leaf(inst, inst.path.clone(), Thing::Built, size, y0);
                 // A build with markup `<group layout="room">`: its children are anchored
                 // in the build's footprint (a plaza, a square). One `at` a mark of the build
-                // is a space of its own there (a cart's bed), laid out below.
+                // is a space of its own there (a cart's bed), laid out below. With
+                // `layout="overlay"` each child gets the whole footprint.
+                let g_layout = match inst.children.as_slice() {
+                    [g] if g.kind == Kind::Native("group".into()) => self.attrs.text(g, "layout"),
+                    _ => None,
+                };
                 if let [g] = inst.children.as_slice()
-                    && g.kind == Kind::Native("group".into())
-                    && self.attrs.text(g, "layout").as_deref() == Some("room")
+                    && matches!(g_layout.as_deref(), Some("room" | "overlay"))
                     && g.attr("at").is_none()
                 {
-                    if self.attrs.text(inst, "layout").as_deref() == Some("overlay") {
+                    if g_layout.as_deref() == Some("overlay") {
                         return vec![self.overlaid_build(inst, built, g)];
                     }
                     let kids = self.children_items(g);
@@ -1301,8 +1305,8 @@ impl<'c> Measurer<'c> {
         item
     }
 
-    /// `layout="overlay"` on a component whose build's markup is `<group layout="room">`
-    /// (`<fenced layout="overlay">`): every child shares the build's whole footprint, laid
+    /// A build whose markup is `<group layout="overlay">` (`<fenced layout="overlay">`, which
+    /// passes its `layout` on): every child shares the build's whole footprint, laid
     /// out in order, each avoiding what the earlier ones placed (docs/LAYOUT.md, question 5).
     /// A child `<group>` lays its own children out over the space by its layout (`grid`: an
     /// even spread of cells, each thing near its cell's middle, `jitter` blocks off it;

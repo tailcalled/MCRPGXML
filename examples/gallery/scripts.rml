@@ -902,21 +902,21 @@ component note(line: text) {
 
     static state marks: int = 0;
     static state milestones: int = 0;
-    static state changes: int = 0;
+    static state shifts: int = 0;
     pub static let many: bool = marks >= 3;
     pub static fn tally() { marks += 1; }
     static when marks >= 3 {
         milestones += 1;
         party.say("Three notes read: the type `note` noticed by itself.");
     }
-    static when marks changes { changes += 1; }
+    static when marks changes { shifts += 1; }
 }
 
 // Look for: no notes anywhere: they are data the map keeps. Reading them all passes the third mark.
 // Smoke: run function gallery:gallery/map/scripts/area/type_members/go
 // Smoke: expect if score #static/note.marks gallery.state matches 3
 // Smoke: expect if score #static/note.milestones gallery.state matches 1
-// Smoke: expect if score #static/note.changes gallery.state matches 3
+// Smoke: expect if score #static/note.shifts gallery.state matches 3
 // Smoke: expect if score #gallery/map/scripts/area/type_members.many gallery.state matches 1
 // Smoke: expect if block {swap:type_members/exhibit/area/labelled#2/group/bulb} {swap:type_members/exhibit/area/labelled#2/group/bulb:1}
 component type_members() {

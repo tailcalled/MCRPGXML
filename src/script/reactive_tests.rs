@@ -26,25 +26,6 @@ fn build(src: &str) -> Compiled {
     }
 }
 
-/// The messages of a build that must fail.
-fn build_errors(src: &str) -> Vec<String> {
-    let checked = check_str(src);
-    assert_eq!(
-        checked.errors(),
-        0,
-        "{}",
-        checked.program.render_diagnostics()
-    );
-    match compile(&checked, 0) {
-        Ok(_) => panic!("the build should fail"),
-        Err(d) => d
-            .iter()
-            .filter(|d| d.is_error())
-            .map(|d| d.render(&checked.program.sources))
-            .collect(),
-    }
-}
-
 fn warnings(c: &Compiled) -> Vec<String> {
     c.diagnostics
         .iter()
@@ -538,28 +519,6 @@ component m() {
     assert_eq!(s.score("#m.said", "m.state"), Some(1));
 }
 
-#[test]
-fn an_unknown_profession_warns_and_has_none() {
-    let c = build(
-        "component m() {
-    <map title=\"T\">
-        <area length={20}>
-            <villager profession=\"wizard\" ai={false}>
-                <trade><emerald slot=\"cost\"/><bread slot=\"result\"/></trade>
-            </villager>
-        </area>
-    </map>
-}
-",
-    );
-    let w = warnings(&c);
-    assert!(
-        w.iter()
-            .any(|m| m == "`wizard` isn't a villager profession; this villager has none"),
-        "{w:?}"
-    );
-}
-
 const GEM: &str =
     "component gem(n: int = 1) { <emerald name=\"Gem {n}\"><lore>\"Shiny.\"</lore></emerald> }\n";
 
@@ -606,7 +565,8 @@ fn give_takes_an_item_type_or_an_element_built_at_compile_time() {
 
 #[test]
 fn give_rejects_an_element_with_params_known_only_at_runtime() {
-    let errs = build_errors(&format!(
+    // The checker finds it now (user, 2026-12-07), before `build` would.
+    let checked = check_str(&format!(
         "component m() {{
     <map title=\"T\">
         <area length={{20}}><lever on:use={{go}}/></area>
@@ -618,6 +578,23 @@ fn give_rejects_an_element_with_params_known_only_at_runtime() {
 }}
 {GEM}"
     ));
+    let shown = checked.program.render_diagnostics();
+    assert_eq!(checked.errors(), 1, "{shown}");
+    assert!(
+        shown.contains(
+            "`<gem>`'s `n` can't change once its stack is made; this value depends on runtime state: the state `k`"
+        ),
+        "{shown}"
+    );
+    // The build stage still finds it, for what the checker can't see.
+    let errs: Vec<String> = match compile(&checked, 0) {
+        Ok(_) => panic!("the build should fail"),
+        Err(d) => d
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.render(&checked.program.sources))
+            .collect(),
+    };
     assert!(
         errs.iter().any(|e| e.contains(
             "`<emerald>`'s `name` can't change once its stack is made; this value depends on runtime state: state `k` of m"

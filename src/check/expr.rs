@@ -613,15 +613,9 @@ impl<'a> Checker<'a> {
     }
 
     fn check_cond(&mut self, sc: &mut Scope, c: &'a Expr) {
+        // A `bool?` is no condition (user, 2026-12-07): `x == true` says what none means.
         let t = self.synth(sc, c, Some(&Ty::Bool));
-        let guarded = self.tables[sc.file.0 as usize].guarded.contains(&c.id);
-        if guarded && t == Ty::opt(Ty::Bool) {
-            self.tab(sc.file)
-                .conversions
-                .insert(c.id, Conversion::AbsentFalse);
-        } else {
-            self.report_mismatch(&t, &Ty::Bool, c.span, "this value");
-        }
+        self.report_mismatch(&t, &Ty::Bool, c.span, "this value");
         self.tab(sc.file).expr_types.insert(c.id, t);
     }
 
@@ -855,7 +849,23 @@ impl<'a> Checker<'a> {
             StmtKind::Fork(e) => {
                 self.check_expr(sc, e, None);
             }
-            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => self.check_block(sc, b),
+            StmtKind::Parallel(b) => {
+                // Each branch has its own copy of the function's locals (docs/SCRIPT.md): a
+                // change to one is lost when the branch ends.
+                for (name, span) in flow::assigned(&b.stmts) {
+                    if sc.lookup(&name).is_some() {
+                        self.error(
+                            Diagnostic::warning(
+                                span,
+                                format!("`{name}` is changed inside `parallel`, but the change is lost: each branch has its own copy of the function's locals"),
+                            )
+                            .note("keep what the branches must share in `state`, or compute it after the `parallel`"),
+                        );
+                    }
+                }
+                self.check_block(sc, b)
+            }
+            StmtKind::Cutscene(b) => self.check_block(sc, b),
             StmtKind::Emit { event, args } => {
                 let mut tys = Vec::new();
                 for a in args.iter().flatten() {
@@ -1034,7 +1044,7 @@ impl<'a> Checker<'a> {
                 return;
             }
             (_, Some(NameRef::State(..))) => true,
-            // A block's own state: `valve.on = false;`.
+            // A block's own state: `valve.powered = false;`.
             (ExprKind::Member(..), Some(NameRef::Native(n)))
                 if super::fields::is_block_state(n) =>
             {
@@ -1064,7 +1074,7 @@ impl<'a> Checker<'a> {
         if !ok {
             self.error(
                 Diagnostic::error(target.span, "this can't be assigned")
-                    .note("only `state`, `let` variables and a block's own state (`valve.on`, `hatch.open`) can be assigned"),
+                    .note("only `state`, `let` variables and a block's own state (`valve.powered`, `hatch.open`) can be assigned"),
             );
             return;
         }
@@ -1213,6 +1223,13 @@ impl<'a> Checker<'a> {
         );
         match (found, expected) {
             (Ty::Opt(inner), e) if self.env.fits(inner, e) => {
+                // A `bool?` is no condition (user, 2026-12-07): say which answer none gives.
+                if **inner == Ty::Bool && *e == Ty::Bool {
+                    let x = self.text_of(span);
+                    d = d.note(format!(
+                        "a `bool?` isn't a `bool`: write `{x} == true` (false when it is none) or `{x} != false` (true when it is none)"
+                    ));
+                }
                 for n in self.optional_notes(span, arg) {
                     d = d.note(n);
                 }
@@ -2049,30 +2066,6 @@ impl<'a> Checker<'a> {
         if adaptable.is_empty() {
             return Ty::Text;
         }
-        // Vanilla items are bare names, not strings (one way to write them), so a string never
-        // adapts to an `ItemType`; with nothing else to adapt to, say how to write it.
-        let item = Ty::Id(RegistryKind::Item);
-        let only_item = adaptable.contains(&item);
-        let adaptable: Vec<Ty> = adaptable.into_iter().filter(|t| *t != item).collect();
-        if adaptable.is_empty() && only_item {
-            let mut d =
-                Diagnostic::error(s.span, "an `ItemType` is a bare name, not a string literal");
-            if let Some(text) = s.as_plain() {
-                let base = RegistryKind::Item.base_id(&text).to_string();
-                if RegistryKind::Item.contains(&text) {
-                    d = d.note(format!("write `{base}` without quotes"));
-                } else {
-                    d = d.note(format!("`{base}` is not in the 26.3 `item` registry"));
-                    if let Some(x) =
-                        suggest::did_you_mean(&base, RegistryKind::Item.ids().iter().copied())
-                    {
-                        d = d.note(x);
-                    }
-                }
-            }
-            self.error(d.note("vanilla items and item components are written as names: `p.count(emerald)`, `p.has(oswins_lantern)`"));
-            return Ty::Error;
-        }
         let Some(text) = s.as_plain() else {
             let shown = self.env.show(&adaptable[0]);
             self.error(
@@ -2145,6 +2138,11 @@ impl<'a> Checker<'a> {
                         ));
                     } else if *r == RegistryKind::Block && RegistryKind::Item.contains(base) {
                         d = d.note(format!("`{base}` is an item, not a block"));
+                    }
+                    if *r == RegistryKind::Item {
+                        d = d.note(format!(
+                            "a string names a vanilla item (`\"bread\"`); an item component is written by its name, without quotes (`{base}`)"
+                        ));
                     }
                     self.error(d);
                 }

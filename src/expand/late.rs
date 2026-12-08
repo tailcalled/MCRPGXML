@@ -27,9 +27,6 @@ use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 use crate::world::Turn;
 
-/// Most `place` calls one run of a `build` may make.
-pub const MAX_PLACES: usize = 2_000;
-
 /// How far round its own box a positioned build sees the ground.
 pub const GROUND_MARGIN: i32 = 64;
 
@@ -190,10 +187,11 @@ impl<'a> Expander<'a> {
             Some((Value::Enum { variant, .. }, _)) if variant == "error" => Blocked::Error,
             _ => Blocked::Drop,
         };
-        if self.requests.len() >= MAX_PLACES {
+        let max_places = crate::limits::get(crate::limits::LATE_PLACES);
+        if self.requests.len() >= max_places {
             self.error(
                 e.span,
-                format!("one `build` placed more than {MAX_PLACES} elements"),
+                format!("one `build` placed more than {max_places} elements"),
             );
             return None;
         }

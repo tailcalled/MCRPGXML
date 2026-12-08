@@ -37,7 +37,7 @@ component flower_bed(alive: bool = false) -> Prop {
 // runs what the click runs.)
 // Smoke: run setblock {pos:sun} minecraft:lever[face=floor,powered=true]
 // Smoke: run function gallery:gallery/map/best/on_and_off/exhibit/area/labelled/group/sun.click
-// Smoke: expect if score #gallery/map/best/on_and_off/exhibit/area/labelled/group/sun.on gallery.state matches 1
+// Smoke: expect if score #gallery/map/best/on_and_off/exhibit/area/labelled/group/sun.powered gallery.state matches 1
 // Smoke: expect if block {swap:on_and_off/exhibit/area/square/group/lamp} {swap:on_and_off/exhibit/area/square/group/lamp:1}
 // Smoke: expect {swaplook:on_and_off/exhibit/area/square/group/bed:1}
 // Smoke: expect if entity @e[type=minecraft:cow,name="Day cow"]
@@ -50,13 +50,13 @@ component on_and_off() {
         <labelled side="left" text="Wake the square"><lever ref="sun" id="sun"/></labelled>
         <square size={21x15} side="left" palette.path="cobblestone">
             <well at="center"/>
-            <street_lamp ref="lamp" at="corner" lit={sun.on}/>
-            {% for i in 0..3 %}<street_lamp at="corner" lit={sun.on}/>{% endfor %}
-            <flower_bed ref="bed" at="edge" alive={sun.on}/>
-            {% for i in 0..3 %}<flower_bed at="edge" alive={sun.on}/>{% endfor %}
-            {% if sun.on %}<cow name="Day cow" ai={false}/>{% else %}<sheep name="Night sheep" ai={false}/>{% endif %}
+            <street_lamp ref="lamp" at="corner" lit={sun.powered}/>
+            {% for i in 0..3 %}<street_lamp at="corner" lit={sun.powered}/>{% endfor %}
+            <flower_bed ref="bed" at="edge" alive={sun.powered}/>
+            {% for i in 0..3 %}<flower_bed at="edge" alive={sun.powered}/>{% endfor %}
+            {% if sun.powered %}<cow name="Day cow" ai={false}/>{% else %}<sheep name="Night sheep" ai={false}/>{% endif %}
         </square>
-        <building size={12x9} side="right" walls="timber" sign={if sun.on { "Open" } else { "Closed" }}>
+        <building size={12x9} side="right" walls="timber" sign={if sun.powered { "Open" } else { "Closed" }}>
             <floor><room door="street"/></floor>
             <floor><room/></floor>
             <chimney/>
@@ -91,9 +91,9 @@ component levers_and_doors() {
              shows="A lever, a door and a gate are state by themselves. Others follow them without redstone, and a script may move them too."
              todo="Lever: the iron hatch. Gate: the parrot comes while it is open. Button: puts both back.">
         <labelled text="The hatch follows this"><lever ref="valve" id="valve"/></labelled>
-        <labelled text="Opens by lever only"><iron_trapdoor id="hatch" open={valve.on}/></labelled>
+        <labelled text="Opens by lever only"><iron_trapdoor id="hatch" open={valve.powered}/></labelled>
         <labelled text="Tidy up: lever off, gate shut"><stone_button on:use={tidy}/></labelled>
-        <labelled text="Both started as they are: on, open"><lever on/></labelled>
+        <labelled text="Both started as they are: on, open"><lever powered/></labelled>
         <oak_door id="way_out" open/>
         <spruce_fence_gate ref="gate" id="paddock"/>
         {% if gate.open %}<parrot name="Gatekeeper" ai={false}/>{% endif %}
@@ -102,7 +102,7 @@ component levers_and_doors() {
     state tidied: int = 0;
 
     fn tidy() {
-        valve.on = false;
+        valve.powered = false;
         gate.open = false;
         tidied += 1;
         player.actionbar("All tidy.");

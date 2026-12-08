@@ -174,7 +174,6 @@ pub enum Role {
     Param,
     Placement,
     Property,
-    Layout,
     Style,
     /// Undefined (a placeholder property, or an attribute of a placeholder component).
     Placeholder,

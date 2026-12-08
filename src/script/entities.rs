@@ -585,7 +585,10 @@ impl<'a> Compiler<'a> {
             }
             let bossbar = n.attr("bossbar").map(|a| self.initial.value(&a.value));
             let speed = n.attr("speed").map(|a| self.initial.value(&a.value));
-            if let Some(Value::Text(colour)) = bossbar {
+            if let Some(Value::Enum {
+                variant: colour, ..
+            }) = bossbar
+            {
                 let colour = if cmd::BOSSBAR_COLOURS.contains(&colour.as_str()) {
                     colour
                 } else {

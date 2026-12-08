@@ -1,4 +1,4 @@
-//! Blocks with a state of their own (docs/SCRIPT.md): `on` and `open` are attributes and members of
+//! Blocks with a state of their own (docs/SCRIPT.md): `powered` and `open` are attributes and members of
 //! the blocks that have them (the table: `crate::version::moving`), an error on any other.
 
 use super::expr::one_element;
@@ -70,7 +70,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `target` is a block's state being assigned (`valve.on = false;`).
+    /// Whether `target` is a block's state being assigned (`valve.powered = false;`).
     pub(super) fn assigns_block(&self, file: FileId, target: &Expr) -> bool {
         matches!(
             self.tables[file.0 as usize].names.get(&target.id),

@@ -223,7 +223,20 @@ fn the_build_read_error_is_suppressed_only_by_a_when_changes_on_that_value_writi
             built += 1;
         }";
     let read_error = |src: &str| {
-        let errs = build_errors(src);
+        // The checker finds the plainest cases itself (user, 2026-12-07); the build stage,
+        // which this test is about, must still find every one.
+        let checked = check_str(src);
+        for d in checked.program.diagnostics.iter().filter(|d| d.is_error()) {
+            assert!(d.message.contains("`build` reads `length`"), "{d:?}");
+        }
+        let errs: Vec<String> = match compile(&checked, 0) {
+            Ok(_) => panic!("the build should fail"),
+            Err(d) => d
+                .iter()
+                .filter(|d| d.is_error())
+                .map(|d| d.message.clone())
+                .collect(),
+        };
         assert!(
             errs.iter().any(|e| e.contains("`build` reads `0..length`")),
             "{errs:?}"

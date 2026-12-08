@@ -747,9 +747,6 @@ impl<'a> Compiler<'a> {
         Ok(match (self.ck.table(b.file).conversions.get(&e.id), v) {
             (Some(Conversion::IntToReal), V::Num(a, n)) => V::Num(b.widen(a, n), Num::Real),
             (Some(Conversion::IntToReal), V::Opt(p, a, n)) => V::Opt(p, b.widen(a, n), Num::Real),
-            // A `bool?` as a condition: none is false.
-            (Some(Conversion::AbsentFalse), V::Opt(p, a, _)) => V::Num(b.and(p, a), Num::Bool),
-            (Some(Conversion::AbsentFalse), V::Const(Value::None)) => V::bool(false),
             (_, v) => v,
         })
     }
@@ -1396,12 +1393,12 @@ impl<'a> Compiler<'a> {
                 _ => return Err(runtime()),
             },
         };
-        if items.len() > crate::expand::interp::MAX_LOOP {
+        if items.len() > crate::limits::get(crate::limits::LOOP) {
             return Err(Unsup::new(
                 f.iter.span,
                 format!(
                     "a `{{% for %}}` running more than {} times",
-                    crate::expand::interp::MAX_LOOP
+                    crate::limits::get(crate::limits::LOOP)
                 ),
             ));
         }
@@ -1791,7 +1788,7 @@ impl<'a> Compiler<'a> {
                 },
                 _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
             },
-            // A block's own state (`valve.on`, `hatch.open`).
+            // A block's own state (`valve.powered`, `hatch.open`).
             Some(NameRef::Native(full)) if crate::check::fields::is_block_state(full) => {
                 let p = self.elem_of(&b.lx(), base)?;
                 let h = self.moving_score(&p, m, e.span)?;

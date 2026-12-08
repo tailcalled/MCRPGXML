@@ -161,7 +161,7 @@ fn optional_values_skip_when_none_at_runtime() {
         by?.effect(\"slowness\", duration: 2s);
         mark(by?);
         hp = by.health ?? -1;
-        if by.alive { alive_hits += 1; }
+        if by.alive == true { alive_hits += 1; }
         let h = by.health;
         if h != none { seen += 1; }
         if by == none { return; }
@@ -175,7 +175,7 @@ fn optional_values_skip_when_none_at_runtime() {
     let z = ent(&s, "z");
     let w = ent(&s, "w");
     s.run_ticks(u64::from(WATCH_TICKS));
-    // Nobody attacked: every `?` skips, `??` falls back, `if by.alive` is false.
+    // Nobody attacked: every `?` skips, `??` falls back, `by.alive == true` is false.
     s.health[z] = 16.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(st(&s, "marked"), Some(0));
@@ -670,14 +670,10 @@ fn teleport_to_takes_the_click_box_along() {
 
 #[test]
 fn region_events_need_a_place_and_entity_events_an_entity() {
-    let c = build(&map("fn hi() { }", "<lever on:hurt={hi}/>"));
-    assert!(
-        warnings(&c)
-            .iter()
-            .any(|w| w.contains("`on:hurt` is an event of entities")),
-        "{:?}",
-        warnings(&c)
-    );
+    // The checker refuses it before (user, 2026-12-07: no silent no-ops).
+    let c = crate::check::check_str(&map("fn hi() { }", "<lever on:hurt={hi}/>"));
+    let shown = c.program.render_diagnostics();
+    assert!(shown.contains("`<lever>` never sends `hurt`"), "{shown}");
     let _ = REGION_TICKS;
 }
 

@@ -5,7 +5,7 @@
 //! be spread, onto any number of elements of the component's own markup (inside a
 //! `{% for %}` too); each of them gets a copy of every forwarded value. Its type is the params
 //! that **every** target accepts (with the same type), minus the component's own, and never
-//! `children`, the fixed attributes (`ref id slot style layout`) or placements: those apply
+//! `children`, the fixed attributes (`ref id slot style`) or placements: those apply
 //! where the component is placed. A forwarded param is required at the use when any target
 //! requires it. A param the component writes on one of its targets itself can't be forwarded
 //! (an error at the use). When a target is another component with a `..rest`, that one's

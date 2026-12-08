@@ -126,6 +126,11 @@ it came from. Remove items when they're done (the commit message says so).
   - **The syntax exhibits are unclear** (user, 2026-12-05: string escapes and the like; reactive ones are visual enough). Their point
     is in the source, not the world: each board shows the line of source and what it became, e.g. a sign saying `He said "hi"` next to
     `"He said \"hi\""`. What can't be shown that way stays in the archive at the end.
+- **A flaky smoke check, `script_158`** (seen 2026-12-08): the type_members copper bulb (`<bulb lit={many}>`, a build
+  following `note`'s `pub static let many`) never showed `copper_bulb[lit=true]` at its swap spot in one `--steps` run at
+  18:12, though the score `many` was 1 (`script_157` passed). It passed in the six `--steps` runs since (five on the 26.3 jar) and the dialog run. The
+  failed run may already have used the 26.4 jar the user put in around then. Nothing found yet; rerun the gallery a few
+  times when touching swaps or static lets, and look at the swap's chunk loading if it shows again.
 - **The probes it makes redundant**: proposal in docs/COVERAGE.md, "The probes"; nothing removed yet.
 - **What no map reaches**: docs/COVERAGE.md.
 - The dead code found while reading: docs/COVERAGE.md, "Looks dead" (deletion approved, user 2026-12-03:

@@ -383,8 +383,8 @@ fn handler_for_an_event_the_element_never_fires() {
         r#"import "lib.rml";
 component c() { <area><lamp_column on:lit={f}/></area> fn f() { } }"#,
         &[
-            "`<lamp_column>` never fires `lit`",
-            "events it can fire: the built-in `talk`",
+            "`<lamp_column>` never sends `lit`",
+            "events it sends: `talk`",
         ],
     );
 }
@@ -685,18 +685,18 @@ component c() { <area><chest><page_of>"x"</page_of></chest></area> }"#,
 
 #[test]
 fn fixed_attribute_and_keyword_names() {
-    let c = check_src(r#"component c(layout: int = 1) { <area><area ref="for"/></area> }"#);
+    let c = check_src(r#"component c(style: int = 1) { <area><area ref="for"/></area> }"#);
     let errs = errors(&c);
-    assert_eq!(errs.len(), 2, "{}", errs.join("\n"));
+    assert_eq!(errs.len(), 3, "{}", errs.join("\n"));
     assert!(
-        errs[0].contains("a component can't declare a param named `layout`"),
+        errs[1].contains("a component can't declare a param named `style`"),
         "{}",
         errs[0]
     );
     assert!(
-        errs[1].contains("ref `for` is a script keyword"),
+        errs[2].contains("ref `for` is a script keyword"),
         "{}",
-        errs[1]
+        errs[2]
     );
 }
 
@@ -960,20 +960,23 @@ fn vanilla_items_are_bare_names_where_an_item_type_is_expected() {
 }
 
 #[test]
-fn a_string_where_an_item_type_is_expected_says_to_drop_the_quotes() {
-    one_error(
-        r#"component c() { <area/> fn f() { party.has("emerald"); } }"#,
-        &[
-            "error: an `ItemType` is a bare name, not a string literal",
-            "write `emerald` without quotes",
-        ],
+fn a_string_where_an_item_type_is_expected_is_a_vanilla_item() {
+    // As `"grass"` is a block where one is expected (user, 2026-12-07).
+    let c = no_errors(r#"component c() { <area/> fn f() { party.has("emerald"); } }"#);
+    let convs: Vec<&Conversion> = c.tables[0].conversions.values().collect();
+    assert_eq!(
+        convs,
+        vec![&Conversion::Registry(RegistryKind::Item, "emerald".into())]
     );
     one_error(
         r#"component c() { <area/> fn f() { party.has("emerld"); } }"#,
-        &[
-            "`emerld` is not in the 26.3 `item` registry",
-            "did you mean `emerald`?",
-        ],
+        &["unknown item `emerld`", "did you mean `emerald`?"],
+    );
+    // An item component is a name, not a vanilla id.
+    one_error(
+        r#"component oil() { <honey_bottle name="Oil"/> }
+component c() { <area/> fn f() { party.has("oil"); } }"#,
+        &["unknown item `oil`", "without quotes (`oil`)"],
     );
 }
 
@@ -1364,7 +1367,7 @@ fn a_policy_on_a_function_that_never_waits_is_a_warning() {
     exclusive fn quick() { n += 1; }
     queued fn slow() { wait 1s; }
     restarting fn calls_slow() { slow(); }
-    exclusive on talk { quick(); }
+    exclusive on pickup { quick(); }
     queued fn forks() { fork slow(); }
 }",
     );
@@ -1374,7 +1377,7 @@ fn a_policy_on_a_function_that_never_waits_is_a_warning() {
         .collect();
     assert_eq!(w.len(), 3, "{w:#?}");
     assert!(w[0].contains("`exclusive` changes nothing here: `fn quick` never waits"));
-    assert!(w[1].contains("`on talk`"));
+    assert!(w[1].contains("`on pickup`"));
     assert!(w[2].contains("`queued` changes nothing here: `fn forks`"));
 }
 
@@ -1386,7 +1389,7 @@ fn code_that_waits_must_say_what_overlapping_calls_do() {
     state n: int = 0;
     fn slow() { wait 1s; }
     fn calls(k: int) { if k > 1 { o.talk(); } }
-    on talk { parallel { \"A\": \"Hello.\"; } }
+    on pickup { parallel { \"A\": \"Hello.\"; } }
     when n > 2 { wait until n > 4; }
     for q in note.all { when q.read { choose { \"A\" => {}, } } }
     fn waits_in_a_loop() { while n < 3 { wait 1s; } }
@@ -1416,7 +1419,7 @@ component note() { <record/> pub state read: bool = false; }",
         [
             "`fn slow`",
             "`fn calls`",
-            "`on talk`",
+            "`on pickup`",
             "`when`",
             "`when`",
             "`fn waits_in_a_loop`"
@@ -1686,9 +1689,9 @@ fn checking_for_none_narrows_an_optional() {
         "if by != none && by.health > 3 { by.wake(); }",
         "if by == none || by.health > 3 { } else { by.wake(); }",
         "if !(by == none) { by.wake(); }",
-        "if by.alive { by.wake(); }",
-        "if n > 1 && by.alive { by.wake(); }",
-        "if by?.alive { by.wake(); }",
+        "if by.alive == true { by.wake(); }",
+        "if n > 1 && by.alive == true { by.wake(); }",
+        "if by?.alive != true { } else { by.wake(); }",
         "while by != none { by.wake(); wait 1s; }",
         "if by != none { n = 1; } else { return; } by.wake();",
     ] {
@@ -1891,20 +1894,23 @@ fn a_loop_that_assigns_a_name_ends_what_is_proved() {
 }
 
 #[test]
-fn a_bool_read_in_a_condition_counts_none_as_false() {
-    let c = no_errors(&on_hurt("if by.alive { } while by?.alive { wait 1s; }"));
-    let n = c.tables[0]
-        .conversions
-        .values()
-        .filter(|v| **v == Conversion::AbsentFalse)
-        .count();
-    assert_eq!(n, 2);
-    one_error(
-        &on_hurt("if !by.alive { }"),
+fn a_bool_read_through_an_optional_is_no_condition() {
+    // `bool?` doesn't become `bool` (user, 2026-12-07); `== true` says what none means, and
+    // proves the chain there.
+    no_errors(&on_hurt(
+        "if by.alive == true { by.wake(); } while by?.alive != false { wait 1s; }",
+    ));
+    let shown = one_error(
+        &on_hurt("if by.alive { }"),
         &[
             "expected `bool`, found this value of type `bool?`",
-            "`by.alive ?? default`",
+            "write `by.alive == true` (false when it is none)",
         ],
+    );
+    assert!(shown.contains("`by.alive ?? default`"), "{shown}");
+    one_error(
+        &on_hurt("if !by.alive { }"),
+        &["expected `bool`, found this value of type `bool?`"],
     );
     one_error(
         &on_hurt("let b: bool? = by.alive; if b { }"),
@@ -1935,7 +1941,10 @@ fn player_may_be_none_without_a_triggering_player() {
     );
     no_errors(&lever("fn go() { } on start { player?.give(emerald); }"));
     one_error(
-        &lever("fn go() { } on death { player.give(emerald); }"),
+        r#"component m() {
+    <map title="T"><area><zombie on:death={d}/></area></map>
+    fn d() { player.give(emerald); }
+}"#,
         &["`player` is the attacker only when a player attacked"],
     );
     // A function bound to an event without a player, and one called from such a handler.
@@ -1970,7 +1979,7 @@ fn player_may_have_left_after_a_wait() {
         "concurrent fn go() { wait 1s; if player != none { player.give(emerald); } }",
         "concurrent fn go() { wait 1s; if player == none { return; } player.give(emerald); }",
         "concurrent fn go() { if n > 1 { player.give(emerald); } else { wait 1s; } }",
-        "concurrent fn go() { wait 1s; if player?.holds(emerald) { } }",
+        "concurrent fn go() { wait 1s; if player?.holds(emerald) == true { } }",
         "concurrent fn go() { slow(); player?.actionbar(\"x\"); } concurrent fn slow() { wait 1s; }",
         "fn go() { fork slow(); player.actionbar(\"x\"); } concurrent fn slow() { wait 1s; }",
     ] {
@@ -2218,64 +2227,55 @@ fn styled_text_is_a_text_element_checked_like_markup() {
 }
 
 #[test]
-fn a_layout_a_native_element_does_not_implement_is_an_error() {
+fn layout_is_a_param_of_group_and_area_only() {
+    // An ordinary enum param (user, 2026-12-07).
     one_error(
-        r#"component m() { <map title="M" layout="grid"><area/></map> }"#,
+        r#"component m() { <map title="M" layout="route"><area/></map> }"#,
         &[
-            "`<map>` can't use `layout=\"grid\"`",
-            "allowed here: `route`",
-            "roads between its areas",
+            "`<map>` takes no `layout`",
+            "wrap them in a `<group layout=",
+            "`<area>` and `<group>` take a `layout`",
         ],
     );
     one_error(
         r#"component m() { <map title="M"><area layout="stack"/></map> }"#,
-        &["`<area>` can't use", "`route`, `cluster`"],
+        &[
+            "is not a variant of enum `AreaLayout`",
+            "`route`, `cluster`",
+        ],
     );
     one_error(
         r#"component m() { <map title="M"><area><hill layout="grid"/></area></map> }"#,
-        &["`<hill>` takes no `layout`", "packed on its top"],
+        &["`<hill>` takes no `layout`"],
     );
-    no_errors(
-        r#"component m() { <map title="M" layout="route"><area layout="cluster"/><area><group layout="grid"/></area></map> }"#,
-    );
-}
-
-#[test]
-fn building_floor_and_room_layouts_belong_to_their_elements() {
-    // Each is its element's only layout, and the default.
-    no_errors(
-        r#"component m() { <map title="M"><area><building layout="building"><floor layout="floor"><room layout="room"/></floor><roof/></building></area></map> }"#,
-    );
-    one_error(
-        r#"component m() { <map title="M"><area><building layout="stack"><floor><room/></floor></building></area></map> }"#,
-        &[
-            "`<building>` can't use `layout=\"stack\"`",
-            "allowed here: `building`",
-        ],
-    );
-    one_error(
-        r#"component m() { <map title="M"><area><building><floor><room layout="grid"/></floor></building></area></map> }"#,
-        &["`<room>` can't use", "allowed here: `room`"],
-    );
-    // `building` and `floor` only on their own elements; `room` and `stack` on a group.
+    for el in [
+        "<building layout=\"building\"><floor><room/></floor></building>",
+        "<building><floor layout=\"floor\"><room/></floor></building>",
+        "<building><floor><room layout=\"room\"/></floor></building>",
+    ] {
+        one_error(
+            &format!(r#"component m() {{ <map title="M"><area>{el}</area></map> }}"#),
+            &["takes no `layout`"],
+        );
+    }
+    // `building` and `floor` aren't words a group takes.
     one_error(
         r#"component m() { <map title="M"><area><group layout="building"/></area></map> }"#,
+        &["is not a variant of enum `Layout`"],
+    );
+    // A component passes it on.
+    one_error(
+        r#"component plot() { <group layout="room"/> }
+component m() { <map title="M"><area><plot layout="overlay"/></area></map> }"#,
         &[
-            "`layout=\"building\"` is only for `<building>` and `<wing>`, not `<group>`",
-            "a `<group>` takes `room`, `stack`",
+            "`<plot>` takes no `layout`",
+            "taking a param `layout` and passing it on",
         ],
     );
-    one_error(
-        r#"component m() { <map title="M"><area><group layout="floor"/></area></map> }"#,
-        &["`layout=\"floor\"` is only for `<floor>` and `<roof>`"],
-    );
     no_errors(
-        r#"component m() { <map title="M"><area><group layout="room" size={3x2}/><group layout="stack"/></area></map> }"#,
-    );
-    // The old names are just unknown layouts.
-    one_error(
-        r#"component m() { <map title="M"><area><group layout="anchor"/></area></map> }"#,
-        &["anchor"],
+        r#"component plot(layout: Layout = Layout.room) { <group layout={layout}/> }
+component m() { <map title="M"><area layout="cluster"/><area><group layout="grid"/>
+    <group layout="room" size={3x2}/><group layout="stack"/><plot layout="overlay"/></area></map> }"#,
     );
 }
 
@@ -2289,8 +2289,12 @@ fn a_turn_takes_a_direction_or_align_not_both() {
         ],
     );
     one_error(
-        r#"component m() { <map title="M"><area/><turn angle={30}/><area/></map> }"#,
-        &["`<turn>` needs a direction"],
+        r#"component m() { <map title="M"><area/><turn/><area/></map> }"#,
+        &["`<turn>` needs a direction", "a signed `angle`"],
+    );
+    // A signed angle needs no `dir` (user, 2026-12-07).
+    no_errors(
+        r#"component m() { <map title="M"><area/><turn angle={-30}/><area/><turn angle={30}/><area/></map> }"#,
     );
     no_errors(
         r#"component m() { <map title="M"><area/><turn dir="right" angle={45}/><area><turn align="left"/></area></map> }"#,
@@ -2951,4 +2955,216 @@ fn palette_defaults_live_only_in_the_prelude() {
         "palette defaults copied out of the prelude (use `check::prelude_text_default`):\n{}",
         copies.join("\n")
     );
+}
+
+#[test]
+fn a_parallel_branch_that_changes_a_local_warns() {
+    // Each branch has its own copy of the locals (user, 2026-12-07: a warning at check).
+    let c = no_errors(&lever(
+        "state s: int = 0;
+    concurrent fn go() {
+        let n = 0;
+        parallel { n += 1; s += 1; wait 1s; }
+    }",
+    ));
+    let w = warnings(&c);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].contains("`n` is changed inside `parallel`"),
+        "{}",
+        w[0]
+    );
+}
+
+#[test]
+fn entity_attributes_are_typed() {
+    // A villager's profession and a boss bar's colour are enums (user, 2026-12-07), the same
+    // words as the version layer's tables.
+    let c = no_errors(
+        r#"component m() { <map title="T"><area>
+        <villager profession="librarian"/><zombie bossbar="red"/>
+    </area></map> }"#,
+    );
+    let variants = |name: &str| {
+        c.env
+            .enums
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.variants.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        variants("Profession"),
+        crate::version::chunk::VILLAGER_PROFESSIONS.to_vec()
+    );
+    assert_eq!(
+        variants("BarColour"),
+        crate::version::commands::BOSSBAR_COLOURS.to_vec()
+    );
+    one_error(
+        r#"component m() { <map title="T"><area><villager profession="libarian"/></area></map> }"#,
+        &[
+            "not a variant of enum `Profession`",
+            "did you mean `librarian`?",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="T"><area><zombie bossbar="orange"/></area></map> }"#,
+        &["not a variant of enum `BarColour`"],
+    );
+}
+
+#[test]
+fn a_test_needs_no_map() {
+    // A test's markup is one element of any kind: its world is that element, in an implied
+    // `<map>` (user, 2026-12-07).
+    no_errors(
+        r#"component lamp() -> Prop { <lantern/> pub state lit: bool = false; }
+test "a prop" { <lamp ref="l"/> assert(!l.lit); }
+test "an area" { <area><lamp/></area> }
+test "a map" { <map title="T"><area><lamp/></area></map> }"#,
+    );
+}
+
+#[test]
+fn placement_properties_only_on_what_stands_in_the_world() {
+    // User, 2026-12-07: an item in a chest has no side.
+    one_error(
+        r#"component m() { <map title="T"><area><chest side="left"><bread side="left"/></chest></area></map> }"#,
+        &[
+            "`<bread>` takes no `side`: an item is in an inventory or a container",
+            "write them on what stands in the world",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="T" at="center"><area/></map> }"#,
+        &["`<map>` takes no `at`: the map is the whole world"],
+    );
+    one_error(
+        r#"component m() { <map title="T"><area><zombie><drop share="each" weight={2}><bread/></drop></zombie></area></map> }"#,
+        &["`<drop>` takes no `weight`"],
+    );
+}
+
+#[test]
+fn two_maps_in_the_root_file_are_an_error_of_check() {
+    // `build` found it before (user, 2026-12-07: check finds what it can).
+    one_error(
+        r#"component a() { <map title="A"><area/></map> }
+component b() { <map title="B"><area/></map> }"#,
+        &["a second map component, `b`", "`a` is the map"],
+    );
+}
+
+#[test]
+fn a_number_state_reaching_a_build_through_a_param_is_an_error_of_check() {
+    // `build` found it before (user, 2026-12-07: check finds what it can).
+    let src = |value: &str| {
+        format!(
+            r#"component tower(height: int = 3) -> Prop {{
+    fn build(box: Box) {{ for y in 0..height {{ box.set(0, y, 0, "stone"); }} }}
+}}
+component m() {{
+    <map title="T"><area><tower height={{{value}}}/></area></map>
+    state n: int = 2;
+    state up: bool = false;
+}}"#
+        )
+    };
+    one_error(
+        &src("n + 1"),
+        &[
+            "`<tower>`'s `build` reads `height`, which depends on the state `n`",
+            "every state of the true/false and enum state",
+        ],
+    );
+    // A number chosen by a true/false state is drawn in both.
+    no_errors(&src("if up { 5 } else { 3 }"));
+}
+
+#[test]
+fn a_state_value_reaching_a_given_item_through_a_param_is_an_error_of_check() {
+    // `build` found it before (user, 2026-12-07: check finds what it can).
+    let src = |inside: &str| {
+        format!(
+            r#"component token(n: int = 0) {{ <paper name="Token {{n}}"/> }}
+component m() {{
+    <map title="T"><area>{inside}<lever on:use={{go}}/></area></map>
+    state lit: int = 0;
+    fn go() {{ player.give(<token n={{lit}}/>); }}
+}}"#
+        )
+    };
+    one_error(&src(""), &["`<token>`'s `n`", "the state `lit`"]);
+    // In a chest the stack follows the state (rewritten).
+    no_errors(
+        r#"component token(n: int = 0) { <paper name="Token {n}"/> }
+component m() {
+    <map title="T"><area><chest><token n={lit}/></chest></area></map>
+    state lit: int = 0;
+}"#,
+    );
+}
+
+#[test]
+fn whether_a_build_or_markup_reads_a_param_goes_by_resolved_names() {
+    // A comment naming the param, or a local of the same name, is no read: no error on a
+    // guess (the build stage judges what the names can't show).
+    let tower = |build: &str| {
+        format!(
+            r#"component tower(height: int = 3) -> Prop {{
+    fn build(box: Box) {{ {build} }}
+}}
+component m() {{
+    <map title="T"><area><tower height={{n}}/></area></map>
+    state n: int = 2;
+}}"#
+        )
+    };
+    no_errors(&tower(
+        "// height is ignored here\n        box.set(0, 0, 0, \"stone\");",
+    ));
+    no_errors(&tower(
+        r#"for height in 0..3 { box.set(0, height, 0, "stone"); }"#,
+    ));
+    // A `let` computed from it is a read.
+    one_error(
+        &tower(r#"let h = height + 1; box.set(0, h, 0, "stone");"#),
+        &["`<tower>`'s `build` reads `height`"],
+    );
+    // The same for an item component's markup.
+    let token = |markup: &str| {
+        format!(
+            r#"component token(n: int = 0) {{ {markup} }}
+component m() {{
+    <map title="T"><area><lever on:use={{go}}/></area></map>
+    state lit: int = 0;
+    fn go() {{ player.give(<token n={{lit}}/>); }}
+}}"#
+        )
+    };
+    no_errors(&token(r#"<paper name="Token"/> /* n is unused */"#));
+    one_error(
+        &token(r#"<paper name="Token"><lore>"{n}"</lore></paper>"#),
+        &["`<token>`'s `n`", "the state `lit`"],
+    );
+}
+
+#[test]
+fn an_element_around_a_component_may_bind_its_custom_events() {
+    // An `emit` goes out through the markup of whoever placed the component, running every
+    // `on:x` on the way (the runtime's `receivers`), so a native element around it may bind it.
+    let src = |inner: &str| {
+        format!(
+            r#"component valve() -> Prop {{ <lever on:use={{turn}}/> fn turn() {{ emit opened(1); }} }}
+component m() {{
+    <map title="T"><area on:opened={{count}}>{inner}</area></map>
+    state n: int = 0;
+    fn count(k: int) {{ n += k; }}
+}}"#
+        )
+    };
+    no_errors(&src("<valve/>"));
+    no_errors(&src("{% if true %}<group><valve/></group>{% endif %}"));
+    one_error(&src("<lever/>"), &["`<area>` never sends `opened`"]);
 }

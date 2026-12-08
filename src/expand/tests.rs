@@ -1287,13 +1287,28 @@ component named(label: text) { <villager ai={false} invulnerable name={label}/> 
 component hp(h: int) { <zombie max_health={h}/> }
 component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<trade><emerald slot="cost"/><bread slot="result"/></trade>{% endif %}</villager> }
 "#;
-    let cases: [(&str, &[&str]); 5] = [
-        (
-            "<lever on:use={g}/>",
-            &[
-                "`<emerald>` can't change once its stack is made; this value depends on runtime state: state `lit` of m",
-            ],
-        ),
+    // A given item's param: the checker finds it now too (user, 2026-12-07); expansion must
+    // still, for what the checker can't see.
+    {
+        let src = format!(
+            "{lib}component m() {{ <map title=\"m\"><area><lever on:use={{g}}/></area></map> state lit: bool = false; fn g() {{ player.give(<gem shine={{lit}}/>); }} }}"
+        );
+        let c = crate::check::check_str(&src);
+        let shown = c.program.render_diagnostics();
+        assert_eq!(c.errors(), 1, "{shown}");
+        assert!(shown.contains("`<gem>`'s `shine` can't change"), "{shown}");
+        let errs: Vec<String> = expand_map(&c, 0)
+            .diagnostics
+            .iter()
+            .map(|d| d.render(&c.program.sources))
+            .collect();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].contains("`<emerald>` can't change once its stack is made; this value depends on runtime state: state `lit` of m"),
+            "{errs:?}"
+        );
+    }
+    let cases: [(&str, &[&str]); 4] = [
         (
             "<hp h={n}/>",
             &[
@@ -1316,13 +1331,8 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
         ),
     ];
     for (markup, needles) in cases {
-        let give = if markup.contains("lever") {
-            "player.give(<gem shine={lit}/>);"
-        } else {
-            ""
-        };
         let errs = expand_errors(&format!(
-            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; state r: real = 1.0; fn g() {{ {give} }} }}"
+            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; state r: real = 1.0; }}"
         ));
         assert_eq!(errs.len(), 1, "{markup}: {errs:?}");
         for n in needles {
@@ -1472,4 +1482,35 @@ component holder(x: [Lore]) -> Item { <emerald on:use={f}>{x}</emerald> fn f() {
     );
     assert_eq!(format!("{:?}", attr(a, "x")), "Markup(1)");
     assert_eq!(attr(a, "x").to_string(), "<1 element>");
+}
+
+#[test]
+fn a_style_chain_past_the_limit_warns_naming_the_limit() {
+    // It used to stop silently (user, 2026-12-08: a cut-off says so).
+    let n = crate::limits::EXTENDS.default + 2;
+    let mut src = String::from("style s0 { wear: 0.1 }\n");
+    for i in 1..=n {
+        src.push_str(&format!("style s{i} extends s{} {{ wear: 0.1 }}\n", i - 1));
+    }
+    src.push_str(&format!(
+        "component m() {{ <map title=\"m\" style={{s{n}}}><area/></map> }}"
+    ));
+    let d = expand_errors(&src);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(
+        d[0].contains("extends more than 32 styles in a row"),
+        "{}",
+        d[0]
+    );
+    assert!(d[0].contains("--limit extends=N"), "{}", d[0]);
+    // Exactly at the limit: nothing to say.
+    let n = crate::limits::EXTENDS.default;
+    let mut src = String::from("style s0 { wear: 0.1 }\n");
+    for i in 1..=n {
+        src.push_str(&format!("style s{i} extends s{} {{ wear: 0.1 }}\n", i - 1));
+    }
+    src.push_str(&format!(
+        "component m() {{ <map title=\"m\" style={{s{n}}}><area/></map> }}"
+    ));
+    assert!(expand_errors(&src).is_empty());
 }

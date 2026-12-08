@@ -31,7 +31,7 @@ leads back to its source element, and the same sources always give the same name
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`, `.again`, `.again2` (its question shown again); `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
-| Blocks with a state | `<block path>.<field>.hand`, `.write`, `.set`, `.follow`; `#<block path>.<field>`, `.want`, `.pending`, `.now` in `<ns>.state` (`field`: `on`, `open`) | `.../valve.on.hand` |
+| Blocks with a state | `<block path>.<field>.hand`, `.write`, `.set`, `.follow`; `#<block path>.<field>`, `.want`, `.pending`, `.now` in `<ns>.state` (`field`: `powered`, `open`) | `.../valve.powered.hand` |
 | `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise` (a `when ... changes` has no `.rise`); the last value `#<instance path>.when` in `<ns>.state` (for `changes`, the value itself); in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
 | Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
 | Joining (`on join`) | `<ns>:sys/join/first` (from `player/place`), `sys/join/again`; objective `<ns>.left` (`leave_game`) | |
@@ -508,7 +508,7 @@ that happens, e.g. a nested switch whose case isn't shown), `<unit>.blocks` firs
 between variants that look alike sweeps the markers but places no template. The dimensions' `#want`s are set to their initial values
 first on load, so the first `bupdate` sees the initial variant and places nothing. A container, sign or lock in the unit (re-applied, below) goes by the outer switch's own
 `#want`, since `#blocks` then numbers combinations (`Compiler::case_score`). **Cap:** a
-unit is drawn in at most 64 variants (`MAX_UNIT_VARIANTS`); dimensions are taken in tree order
+unit is drawn in at most 64 variants (the limit `unit_variants`, `--limit`); dimensions are taken in tree order
 while the product fits, and the rest change only with the outer switch (a warning: "too many
 combinations"). Tests: `reactive_tests::nested_ifs_and_builds_in_an_if_change_on_their_own`
 (each of the three changing alone, the variant numbers, the templates placed),
@@ -573,7 +573,7 @@ initial ones, and the unit's cells are where that differs from the initial shell
 blocks, its footings, and the joins (fences, panes, stairs) whose shape depends on it. A cell
 is one unit's only: the first attachment (in drawing order) that changes it keeps it (two
 touching reactive attachments: a known limitation, docs/STRUCTURES.md "Attachments"). Up to
-16 looks per attachment (`MAX_BUILD_VARIANTS`; more reads keep their initial value, a warning).
+16 looks per attachment (the limit `build_variants`; more reads keep their initial value, a warning).
 Its `box.pave`s follow only its initial look. A kept read works as in any build: the attachment's `when ... changes` block writes its
 box at runtime (below, "Attachments"). docs/proposals/attachments-vs-builds.md, steps 4-6.
 
@@ -720,7 +720,7 @@ they land), nor are inherited properties.
 | a villager's `<trade>`s | fixed: **error** |
 | an entity's other settings (`tick`, `bossbar`, `profession`, `dormant`...) | fixed: **error** |
 | a container's `locked` | re-apply: rewritten when it changes and when loaded |
-| a lever's `on`; a door's, trapdoor's or fence gate's `open` | re-apply: rewritten when it changes and when loaded |
+| a lever's `powered`; a door's, trapdoor's or fence gate's `open` | re-apply: rewritten when it changes and when loaded |
 | a block's other settings (`loot`) | fixed: **error** |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 
@@ -905,7 +905,7 @@ checks the world says how it is seen, `flow::Seen`):
 | component state, quest progress (`#q.started`) | `Score` | every assignment calls the score's watchers |
 | `party.has(x)`, `party.count(x)` (and `player.has/count`) | `Items` | `sys/poll` after an `inventory_changed` ("Watching inventories") |
 | `x.alive` of an element's only entity | `Score` (`#<element>.dead`) | the health poll's death (`<element>.died`) and a reactive `{% if %}` bringing it back (`<element>.back`) call the watchers |
-| `valve.on`, `hatch.open` of a block | `Score` | the click on the block, scripts and the value it follows ("Blocks with a state of their own") |
+| `valve.powered`, `hatch.open` of a block | `Score` | the click on the block, scripts and the value it follows ("Blocks with a state of their own") |
 | `x.health` of an element's only entity | `Health` | the health poll (`sys/ent/watch`, every 5 ticks) calls `<element>.health` when the health differs from the last poll's (or is seen the first time) |
 | `party.inside(x).size()` (who is in a room, a floor, an area) | `Region` | the region poll (`sys/regions`, every 10 ticks): `<element>.enter`/`.leave` call the watchers, as the player |
 | `player.room == hall`, `by.room == hall` (a player's current room; "Room ids") | `Region` (of `hall`) | the same: `hall`'s `enter`/`leave` |
@@ -1025,7 +1025,7 @@ Who takes which part:
 | entity | `room` | runtime | not: where it is now | |
 | block | `locked` | attribute, re-apply (lock) | unreadable | |
 | block | `loot` | attribute, fixed | unreadable | |
-| block | `on`, `open` | attribute, re-apply (block state); scripts assign it | `Score` | as written (false) |
+| block | `powered`, `open` | attribute, re-apply (block state); scripts assign it | `Score` | as written (false) |
 | block | `children` (contents) | children, re-apply (container) | unreadable | |
 | building | `sign` | attribute, re-apply (sign) | unreadable | |
 | place | `inside` (`party.inside(x)`) | runtime | `Region` | 0 inside |
@@ -1357,7 +1357,7 @@ other `schedule` repeats.
 (User, 2026-12-03; LANGUAGE.md §9.) `src/script/moving.rs`, `src/version/moving.rs`. A lever, a
 door, a trapdoor and a fence gate have a state players see and change. The table in the version
 layer says, by block id, which state property it is (`powered`, `open`), what the language calls it
-(`on`, `open`), and whether a hand changes it (iron: no); buttons and bells are in it as blocks that
+(`powered`, `open`), and whether a hand changes it (iron: no); buttons and bells are in it as blocks that
 answer a hand and have nothing to read. A block with another such property is another row.
 
 **The click is on the real block.** For a block that answers a hand there is no click box: the

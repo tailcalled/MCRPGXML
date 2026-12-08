@@ -823,7 +823,7 @@ impl Realizer<'_> {
             let b = self.world.get_block(p.min.offset(x, y, z));
             crate::version::families::is_full_cube(self.world.block_state(b).id())
         });
-        // `on`, `open` (as the initial state gives it, when it follows the state).
+        // `powered`, `open` (as the initial state gives it, when it follows the state).
         let state = match moving::moving(state.id()) {
             Some(m) => {
                 let on = p.inst.attr(m.field).map(|a| self.initial.value(&a.value))
@@ -1688,8 +1688,8 @@ fn villager_look(
 ) -> VillagerLook {
     use crate::version::chunk::{VILLAGER_PROFESSIONS, VILLAGER_TYPES};
     let profession = match attr("profession") {
-        Some(Value::Text(p)) if VILLAGER_PROFESSIONS.contains(&p.as_str()) => p,
-        Some(Value::Text(p)) => {
+        Some(Value::Enum { variant: p, .. }) if VILLAGER_PROFESSIONS.contains(&p.as_str()) => p,
+        Some(Value::Enum { variant: p, .. }) => {
             diags.push(
                 Diagnostic::warning(
                     inst.span,

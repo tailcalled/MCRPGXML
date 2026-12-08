@@ -89,14 +89,14 @@ fn is(s: &Sim, at: BlockPos, what: &str) -> bool {
 fn a_lever_flips_by_hand_and_everything_reading_it_follows() {
     let c = build(&map(
         "state seen: int = 0;
-    state changes: int = 0;
+    state changed: int = 0;
     state rises: int = 0;
-    fn pull() { if valve.on { seen += 1; } else { seen += 10; } }
-    when valve.on { rises += 1; }
-    when valve.on changes { changes += 1; }
-    fn tame() { valve.on = false; }",
+    fn pull() { if valve.powered { seen += 1; } else { seen += 10; } }
+    when valve.powered { rises += 1; }
+    when valve.powered changes { changed += 1; }
+    fn tame() { valve.powered = false; }",
         "<lever ref=\"valve\" on:use={pull}/>
-         {% if valve.on %}<cat name=\"On\" ai={false}/>{% else %}<wolf name=\"Off\" ai={false}/>{% endif %}",
+         {% if valve.powered %}<cat name=\"On\" ai={false}/>{% else %}<wolf name=\"Off\" ai={false}/>{% endif %}",
     ));
     // No box over the lever: the click is on the block.
     let boxes = c
@@ -116,26 +116,26 @@ fn a_lever_flips_by_hand_and_everything_reading_it_follows() {
     // The handler saw the lever as the player left it.
     assert_eq!(st(&s, "seen"), Some(1));
     assert!(is(&s, valve, "powered=true"));
-    assert_eq!((st(&s, "rises"), st(&s, "changes")), (Some(1), Some(1)));
+    assert_eq!((st(&s, "rises"), st(&s, "changed")), (Some(1), Some(1)));
     assert_ne!(shown(&s), off);
     // A script sets it back: the block flips, and what follows it too.
     s.call("m:m/tame", None);
     assert!(is(&s, valve, "powered=false") && is(&s, valve, "face=floor"));
-    assert_eq!(st(&s, "changes"), Some(2));
+    assert_eq!(st(&s, "changed"), Some(2));
     assert_eq!(shown(&s), off);
     s.use_block(0, valve, false);
     s.use_block(0, valve, false);
     assert_eq!(st(&s, "seen"), Some(12));
-    assert_eq!((st(&s, "rises"), st(&s, "changes")), (Some(2), Some(4)));
+    assert_eq!((st(&s, "rises"), st(&s, "changed")), (Some(2), Some(4)));
 }
 
 #[test]
 fn a_lever_may_start_on() {
     let c = build(&map(
         "state n: int = 0;
-    fn look() { if valve.on { n = 1; } else { n = 2; } }",
-        "<lever ref=\"valve\" on/>
-         {% if valve.on %}<cat name=\"On\" ai={false}/>{% endif %}",
+    fn look() { if valve.powered { n = 1; } else { n = 2; } }",
+        "<lever ref=\"valve\" powered/>
+         {% if valve.powered %}<cat name=\"On\" ai={false}/>{% endif %}",
     ));
     assert!(
         c.world
@@ -271,10 +271,10 @@ fn a_component_that_is_a_lever_has_its_state_and_its_click() {
             "state n: int = 0;
     state heard: int = 0;
     fn used() { heard += 1; }
-    when wheel.on { n += 1; }
-    fn back() { wheel.on = false; }",
+    when wheel.powered { n += 1; }
+    fn back() { wheel.powered = false; }",
             "<wheel ref=\"wheel\" on:use={used}/>
-             <wheel ref=\"spare\" on/>{% if spare.on %}<cat name=\"On\" ai={false}/>{% endif %}",
+             <wheel ref=\"spare\" powered/>{% if spare.powered %}<cat name=\"On\" ai={false}/>{% endif %}",
         ) + "component wheel(..rest) -> Prop { <lever {..rest} on:use={turn}/> state turns: int = 0; fn turn() { turns += 1; } }"),
     );
     assert!(
@@ -325,8 +325,8 @@ fn the_last_one_to_change_it_wins() {
 fn blocks_may_follow_blocks() {
     let c = build(&map(
         "",
-        "<lever ref=\"valve\" on/>
-         <iron_trapdoor ref=\"hatch\" open={valve.on}/>
+        "<lever ref=\"valve\" powered/>
+         <iron_trapdoor ref=\"hatch\" open={valve.powered}/>
          <iron_door ref=\"door\" open={!hatch.open}/>
          <oak_trapdoor ref=\"left\" open={right.open}/><oak_trapdoor ref=\"right\" open={left.open}/>",
     ));
@@ -368,12 +368,12 @@ fn a_block_without_the_state_says_who_has_it() {
             "",
             "`<chest>` has no `open`: doors, trapdoors and fence gates have it",
         ),
-        ("<lever open/>", "", "did you mean `on`?"),
-        ("<stone_button on/>", "", "goes back by itself"),
+        ("<lever open/>", "", "did you mean `powered`?"),
+        ("<stone_button powered/>", "", "goes back by itself"),
         (
             "<chest ref=\"x\"/>",
-            "fn f() { x.on = true; }",
-            "`<chest>` has no `on`",
+            "fn f() { x.powered = true; }",
+            "`<chest>` has no `powered`",
         ),
         (
             "<knob ref=\"x\"/>",
@@ -382,7 +382,7 @@ fn a_block_without_the_state_says_who_has_it() {
         ),
         (
             "<lever ref=\"x\"/>",
-            "fn f() { x.on = 3; }",
+            "fn f() { x.powered = 3; }",
             "expected `bool`",
         ),
     ] {
@@ -396,13 +396,13 @@ fn a_block_without_the_state_says_who_has_it() {
 fn a_function_that_changes_a_block_isnt_pure() {
     let c = check_str(&map(
         "state n: int = 0;
-    fn odd() -> bool { x.on = true; return true; }
+    fn odd() -> bool { x.powered = true; return true; }
     when odd() { n = 1; }",
         "<lever ref=\"x\"/>",
     ));
     let shown = c.program.render_diagnostics();
     assert!(
-        shown.contains("isn't pure: it changes a block: `x.on = true;`"),
+        shown.contains("isn't pure: it changes a block: `x.powered = true;`"),
         "{shown}"
     );
 }

@@ -14,16 +14,15 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
   in markup too.
 - `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
   §2): `import as component fn pub static state let if else for in is while return wait until fork
-  parallel cutscene emit on bubble when test style extends enum inherit property choose true false
+  parallel cutscene emit on bubble when changes test style extends enum inherit property choose true false
   none native exclusive queued restarting concurrent` can't be a name in any script position:
   declarations, params, state, functions, locals, loop variables, member names after `.`,
   named arguments, event names, speakers, types.
   The error says so and suggests a rename; the parser then goes on as if it were a name.
-  One exception: `on` is a member's name after `.` (`valve.on`: a handler never starts there).
   **Markup names are not affected**: tag names and attribute names may be any word
   (`<area style={...} for="x">`). The template words (`for in if elif else endif endfor pick
   or endpick`, and `weight` after `pick`/`or`) are only special inside `{% %}`.
-  The fixed-meaning attributes (`ref id slot style layout`, `on:`) are a checker rule: no
+  The fixed-meaning attributes (`ref id slot style`, `on:`) are a checker rule: no
   component may declare a param with those names.
 - Numbers: `int = [0-9]+`, `real = [0-9]+ "." [0-9]+` (kept as text: `real` is fixed-point and
   the checker converts it). `1..5` is a range, not a real: the dot must be followed by a digit.
@@ -85,16 +84,15 @@ policy    = "exclusive" | "queued" | "restarting" | "concurrent"  // what overla
 when      = "when" expr "changes"? block                // each time expr turns true / changes
 ```
 
-`changes` is not a keyword: it means "on every change" only right after a `when` value, before
-the block (`when level changes { }`); anywhere else it is an ordinary name (`when changes { }`
-watches a value named `changes`).
+`changes` is a keyword (user, 2026-12-07: no exceptions to the keyword rule); it means "on every
+change" right after a `when` value, before the block (`when level changes { }`).
 
 `let` and `for` are statements too; inside a block they never end it (error recovery treats
 only the unambiguous member starts as the end of a block missing its `}`: `state x:`, `fn f(`,
 `pub ...`, `on e {`, `bubble e;`, a policy word).
 
 A policy goes right before `fn`, `on` or `when` (after `pub` and `static`): `pub queued fn f() { }`,
-`exclusive on talk { }`, `queued when lit { }`. Anything else after a policy word is an error
+`exclusive on opened { }`, `queued when lit { }`. Anything else after a policy word is an error
 saying so. The checker wants one exactly where the code can wait (docs/CHECKER.md).
 
 `static` (LANGUAGE.md §5, "Static members") goes after `pub` and before a policy:

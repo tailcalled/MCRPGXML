@@ -11,7 +11,7 @@
 //!   the placer (`<placer>/late=/<name>`), checked, its own builds run, measured
 //!   ([`crate::layout::late`]), settled lightly ([`ground`]), and kept if the room is free
 //!   ([`spots`]; `blocked` says what happens else). What was placed may place more, in the next
-//!   round: at most [`MAX_ROUNDS`] rounds and [`MAX_LATE`] elements.
+//!   round: at most [`crate::limits::LATE_ROUNDS`] rounds and [`crate::limits::LATE_ELEMENTS`] elements.
 //! - **Roads.** Every area's road has a design (`crate::roads`, [`Instance::road`]) whose build runs
 //!   here too, on the area's network, after the other placers of the first round: its blocks are kept
 //!   for realize ([`Builds::roads`]), and what it places stands along the road.
@@ -47,11 +47,6 @@ use crate::world::{BlockPos, Frame, Turn};
 
 pub use splice::Arena;
 use spots::{Cases, Spot, Spots};
-
-/// Most rounds: something placed late places something, which places something...
-pub const MAX_ROUNDS: usize = 12;
-/// Most late elements in one map.
-pub const MAX_LATE: usize = 20_000;
 
 /// One element placed late.
 #[derive(Debug)]
@@ -287,13 +282,14 @@ impl<'x> Phase<'_, '_, 'x> {
             if next.is_empty() || self.failed() {
                 return;
             }
-            if round == MAX_ROUNDS {
+            let max_rounds = crate::limits::get(crate::limits::LATE_ROUNDS);
+            if round == max_rounds {
                 let p = &next[0];
                 self.out.diagnostics.push(
                     Diagnostic::error(
                         p.inst.span,
                         format!(
-                            "late placement doesn't end: {MAX_ROUNDS} times in a row, what was placed placed something more"
+                            "late placement doesn't end: {max_rounds} times in a row, what was placed placed something more"
                         ),
                     )
                     .note(format!("it goes on like this: {}", chain(&p.inst.path)))
@@ -449,11 +445,12 @@ impl<'x> Phase<'_, '_, 'x> {
             return;
         }
         for r in &places.initial {
-            if self.out.elems.len() >= MAX_LATE {
+            let max_late = crate::limits::get(crate::limits::LATE_ELEMENTS);
+            if self.out.elems.len() >= max_late {
                 self.out.diagnostics.push(
                     Diagnostic::error(
                         r.span,
-                        format!("builds placed more than {MAX_LATE} elements"),
+                        format!("builds placed more than {max_late} elements"),
                     )
                     .note(format!("the last one: {}", chain(&r.path)))
                     .note("does something placed late place more and more of itself?"),

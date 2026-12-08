@@ -50,55 +50,6 @@ pub(super) fn root_element(node: &ast::Node) -> Option<&ast::Element> {
 }
 
 /// The plain text of a string attribute (`ref="x"`), if it is one.
-/// The layouts a native element's layout code implements, with why (`None`: any layout,
-/// as for `<group>`; layouts not implemented there are packed in rows with a warning). A
-/// value outside the list would be silently ignored, so it is an error.
-pub(super) fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'static str)> {
-    Some(match tag {
-        "map" => (
-            &["route"],
-            "a map needs roads between its areas, and only `route` makes them (`hub` is planned)",
-        ),
-        "area" => (
-            &["route", "cluster"],
-            "an area lays its children along its road (`route`), or packs them round a square with streets (`cluster`, as `<village>` does)",
-        ),
-        "building" | "wing" => (
-            &["building"],
-            "the building generator lays out its floors; arrange things inside its rooms instead",
-        ),
-        "floor" | "roof" => (
-            &["floor"],
-            "a floor is divided into its rooms; arrange things inside a room instead",
-        ),
-        "room" => (
-            &["room"],
-            "a room places its furniture at its walls, corners and doors (docs/STRUCTURES.md)",
-        ),
-        "stilts" | "spawner" | "pickup" | "drop" | "trade" | "lore" | "record" | "page" => (
-            &[],
-            "its children aren't arranged by a layout; wrap them in a `<group layout=\"...\">`",
-        ),
-        _ => return None,
-    })
-}
-
-/// The layouts of a landform (a native of kind `Landform`, [`Checker::is_landform`]): none.
-const LANDFORM_LAYOUTS: (&[&str], &str) = (
-    &[],
-    "a landform's children are packed on its top; wrap them in a `<group layout=\"...\">` to arrange them",
-);
-
-/// Layouts only their own elements implement: `layout="building"` on a `<group>` (or a
-/// component) would be ignored, so it is an error naming where it belongs.
-fn element_only_layout(layout: &str) -> Option<&'static [&'static str]> {
-    match layout {
-        "building" => Some(&["building", "wing"]),
-        "floor" => Some(&["floor", "roof"]),
-        _ => None,
-    }
-}
-
 fn plain_attr(a: &ast::Attr) -> Option<String> {
     match &a.value {
         AttrValue::Str(s) => s.as_plain(),
@@ -134,6 +85,144 @@ impl<'a> Checker<'a> {
             }
         }
         out
+    }
+
+    /// The components placed in `nodes` as their writer wrote them (children, slots,
+    /// templates; not what those components' own markup places): a custom event one of them
+    /// sends passes every element around it in that markup.
+    fn placed_inside(&self, file: FileId, nodes: &[Node]) -> Vec<CompId> {
+        let mut out = Vec::new();
+        let mut stack: Vec<&Node> = nodes.iter().collect();
+        while let Some(n) = stack.pop() {
+            match n {
+                Node::Element(e) => {
+                    if let Some(info) = self.tables[file.0 as usize].elements.get(&e.id)
+                        && let TagTarget::Component(c) = info.target
+                        && !out.contains(&c)
+                    {
+                        out.push(c);
+                    }
+                    stack.extend(&e.children);
+                }
+                Node::For(f) => stack.extend(&f.body),
+                Node::If(i) => {
+                    for (_, b) in &i.branches {
+                        stack.extend(b);
+                    }
+                    stack.extend(i.else_body.iter().flatten());
+                }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        stack.extend(&b.body);
+                    }
+                }
+                Node::Text(_) | Node::Expr(_) => {}
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Whether component `c`'s `fn build` reads its param `name`: an expression in the build
+    /// whose name resolved to that param (a local that shadows it doesn't count; a `let`
+    /// computed from it is a read where it is computed). A build with a `when ... changes`
+    /// block may keep its blocks up to date itself (docs/SCRIPT.md, "What a build may read"):
+    /// left to `build`. Reads through other functions are left to `build` too.
+    fn build_reads_param(&self, c: CompId, name: &str) -> bool {
+        let comp = self.env.comp(c);
+        if comp.param(name).is_none() {
+            return false;
+        }
+        let Some(Item::Component(x)) = comp.item.map(|i| &self.file(comp.file).items[i]) else {
+            return false;
+        };
+        if ast::whens(&x.members)
+            .iter()
+            .any(|(w, _)| w.changes.is_some())
+        {
+            return false;
+        }
+        let mut exprs = Vec::new();
+        for m in &x.members {
+            if let ast::Member::Fn(f) = m
+                && f.name.name == "build"
+            {
+                block_exprs(&f.body, &mut exprs);
+            }
+        }
+        self.names_param(comp.file, c, name, &exprs)
+    }
+
+    /// Whether component `c`'s markup reads its param `name` (an attribute, `{...}`, a
+    /// template, text, an element value in it), by resolved names.
+    fn markup_reads_param(&self, c: CompId, name: &str) -> bool {
+        let comp = self.env.comp(c);
+        if comp.param(name).is_none() {
+            return false;
+        }
+        let Some(markup) = self.comp_markup(c) else {
+            return false;
+        };
+        let mut exprs = Vec::new();
+        node_exprs(markup, &mut exprs);
+        self.names_param(comp.file, c, name, &exprs)
+    }
+
+    /// Whether an expression in `exprs` (or in one) resolved to param `name` of `c`.
+    fn names_param(&self, file: FileId, c: CompId, name: &str, exprs: &[&ast::Expr]) -> bool {
+        let names = &self.tables[file.0 as usize].names;
+        let mut found = false;
+        for e in exprs {
+            visit_expr(e, &mut |x| {
+                if matches!(names.get(&x.id), Some(super::NameRef::Param(d, p)) if *d == c && p == name)
+                {
+                    found = true;
+                }
+            });
+        }
+        found
+    }
+
+    /// Checks deferred until every name is resolved ([`Self::check_scripts`] resolves the
+    /// builds'): a value reaching a param, which is an error only if the component reads it
+    /// there.
+    pub(super) fn check_param_reaches(&mut self) {
+        for (c, name, build, d) in std::mem::take(&mut self.pending_param_reads) {
+            let reads = if build {
+                self.build_reads_param(c, &name)
+            } else {
+                self.markup_reads_param(c, &name)
+            };
+            if reads {
+                self.error(d);
+            }
+        }
+    }
+
+    /// A read of an `int` or `real` state in `e` (directly, not through a call), as words
+    /// for an error.
+    fn number_state_read(&self, file: FileId, e: &ast::Expr) -> Option<String> {
+        use ast::ExprKind;
+        let rec = |x: &ast::Expr| self.number_state_read(file, x);
+        match &e.kind {
+            ExprKind::Name(_) | ExprKind::Member(..) => {
+                if let Some(super::NameRef::State(c, s)) =
+                    self.tables[file.0 as usize].names.get(&e.id)
+                    && let Some(st) = self.env.comp(*c).states.get(s)
+                    && matches!(&st.ty, Ty::Int | Ty::Real)
+                {
+                    return Some(format!("the state `{s}`"));
+                }
+                match &e.kind {
+                    ExprKind::Member(b, _) => rec(b),
+                    _ => None,
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Unary(_, x) => rec(x),
+            ExprKind::Binary(_, a, b) => rec(a).or_else(|| rec(b)),
+            ExprKind::If(c, a, b) => rec(c).or_else(|| rec(a)).or_else(|| rec(b)),
+            _ => None,
+        }
     }
 
     pub(super) fn user_comps(&self) -> Vec<CompId> {
@@ -193,14 +282,6 @@ impl<'a> Checker<'a> {
     pub(super) fn is_transparent(&self, c: CompId) -> bool {
         let comp = self.env.comp(c);
         comp.origin == Origin::Native && comp.name == "group"
-    }
-
-    /// A native terrain feature (`<hill>`, `<marsh>`): a native element of kind `Landform`.
-    /// The one list of them is the prelude's; `terrain::features::NATIVES` maps each to its
-    /// shape (a test keeps the two in step).
-    pub(super) fn is_landform(&self, c: CompId) -> bool {
-        let comp = self.env.comp(c);
-        comp.origin == Origin::Native && self.env.is_kind(&comp.kind, "Landform")
     }
 
     /// The type of a `<group>`: the union of its children's types (through `{% for %}`,
@@ -1290,6 +1371,42 @@ impl<'a> Checker<'a> {
             {
                 self.error(places::fixed(f, &what, e.span, &reads));
             }
+            // A value from the state reaching an item component's stack through a param, where
+            // the stack is made once (given by a script, loose): found by `build` before.
+            if let (TagTarget::Component(c), AttrValue::Expr(e)) = (&info.target, &a.value)
+                && a.name.prefix.is_none()
+                && is_use
+                && self.is_item_kind(&self.env.comp(*c).kind)
+                && let Sink::Fixed(f) = here
+                    .enter(elem, true)
+                    .inner(Elem::Item { slot: false })
+                    .content()
+                && self.diags[before..].iter().all(|d| !d.is_error())
+                && let Some(reads) = self.runtime_read(sc, e)
+            {
+                let d = places::fixed(f, &what, e.span, &reads);
+                self.pending_param_reads.push((*c, name.clone(), false, d));
+            }
+            // A number from the state reaching a `build` through a param: the build can't be
+            // drawn in every state of it (found by `build` before; user, 2026-12-07).
+            if let (TagTarget::Component(c), AttrValue::Expr(e)) = (&info.target, &a.value)
+                && a.name.prefix.is_none()
+                && let Some(read) = self.number_state_read(file, e)
+            {
+                self.pending_param_reads.push((
+                    *c,
+                    name.clone(),
+                    true,
+                    Diagnostic::error(
+                        e.span,
+                        format!(
+                            "`<{tag}>`'s `build` reads `{name}`, which depends on {read} and changes at runtime"
+                        ),
+                    )
+                    .note("a build is drawn in every state of the true/false and enum state it reads, but not of numbers or values computed from them")
+                    .note("use an enum for a few states, or keep the blocks up to date with `box.set` in a `when <value> changes` block"),
+                ));
+            }
         }
         // Slot children fill params too.
         let by_attr = given.clone();
@@ -1679,6 +1796,7 @@ impl<'a> Checker<'a> {
                 func,
                 element: info.clone(),
                 tag: el.name.text(),
+                inside: self.placed_inside(file, &el.children),
             });
             return;
         }
@@ -1716,67 +1834,6 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 self.check_attr_value(sc, a, &exp);
-                return;
-            }
-            "layout" => {
-                self.tab(file).attrs.insert(a.id, AttrTarget::Layout);
-                let exp = match self
-                    .lookup_decl(self.prelude, "Layout", |d| matches!(d, DeclRef::Enum(_)))
-                {
-                    Ok(Some(DeclRef::Enum(e))) => Ty::Enum(e),
-                    _ => Ty::Unknown,
-                };
-                self.check_attr_value(sc, a, &exp);
-                if let Some(v) = plain_attr(a)
-                    && let Some(owners) = element_only_layout(&v)
-                {
-                    let native = match &info.target {
-                        TagTarget::Native(n) => Some(self.env.comp(*n).name.clone()),
-                        _ => None,
-                    };
-                    if !native.as_deref().is_some_and(|t| owners.contains(&t)) {
-                        let list = owners
-                            .iter()
-                            .map(|t| format!("`<{t}>`"))
-                            .collect::<Vec<_>>()
-                            .join(" and ");
-                        self.error(
-                            Diagnostic::error(
-                                a.span,
-                                format!(
-                                    "`layout=\"{v}\"` is only for {list}, not `<{}>`",
-                                    el.name.text()
-                                ),
-                            )
-                            .note(
-                                "it is the default there; a `<group>` takes `room`, `stack`, `grid`, `scatter`, `route` or `contents`",
-                            ),
-                        );
-                        return;
-                    }
-                }
-                if let TagTarget::Native(n) = &info.target
-                    && let Some(v) = plain_attr(a)
-                {
-                    let tag = self.env.comp(*n).name.clone();
-                    let layouts = native_layouts(&tag)
-                        .or_else(|| self.is_landform(*n).then_some(LANDFORM_LAYOUTS));
-                    if let Some((allowed, why)) = layouts
-                        && !allowed.contains(&v.as_str())
-                    {
-                        let list = allowed
-                            .iter()
-                            .map(|l| format!("`{l}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        let what = if allowed.is_empty() {
-                            format!("`<{tag}>` takes no `layout`")
-                        } else {
-                            format!("`<{tag}>` can't use `layout=\"{v}\"`: allowed here: {list}")
-                        };
-                        self.error(Diagnostic::error(a.span, what).note(why));
-                    }
-                }
                 return;
             }
             _ => {}
@@ -1862,6 +1919,16 @@ impl<'a> Checker<'a> {
             if let AttrValue::Expr(e) = &a.value {
                 self.plain_only(e, &format!("the placement `{name}`"));
             }
+            // Only what stands in the world has a place (user, 2026-12-07).
+            if let Some(why) = self.not_in_world(&info.ty) {
+                self.error(
+                    Diagnostic::error(
+                        a.name.span,
+                        format!("`<{}>` takes no `{name}`: {why}", el.name.text()),
+                    )
+                    .note("`side`, `at`, `facing` and `weight` place an element in its parent's layout; write them on what stands in the world (a prop, an entity, a building, a container holding the items)"),
+                );
+            }
             return;
         }
         match self.lookup_decl(file, name, |d| matches!(d, DeclRef::Prop(_))) {
@@ -1941,6 +2008,20 @@ impl<'a> Checker<'a> {
             self.error(d);
             return;
         }
+        // `layout` is a param of the elements that offer a choice (user, 2026-12-07).
+        if name == "layout" {
+            let tag = el.name.text();
+            let takers = self.layout_takers();
+            let mut d = Diagnostic::error(a.name.span, format!("`<{tag}>` takes no `layout`"));
+            d = if matches!(info.target, TagTarget::Component(_)) {
+                d.note(format!("a component chooses a layout by taking a param `layout` and passing it on (`component {tag}(layout: Layout = Layout.room) {{ <group layout={{layout}}>...</group> }}`), or by spreading `..rest` on such an element"))
+            } else {
+                d.note(format!("its children are arranged as it does it; wrap them in a `<group layout=\"...\">` to arrange them otherwise ({} take a `layout`)", takers))
+            };
+            self.error(d);
+            self.check_attr_value(sc, a, &Ty::Unknown);
+            return;
+        }
         // `share` was once written per item (user, 2026-11-30: it moved to the container).
         if name == "share" {
             self.error(
@@ -1983,6 +2064,43 @@ impl<'a> Checker<'a> {
         };
         self.placeholder(format!("property `{name}`"), a.name.span, what);
         self.check_attr_value(sc, a, &Ty::Unknown);
+    }
+
+    /// The native elements with a `layout` param, for errors: "`<area>` and `<group>`".
+    fn layout_takers(&self) -> String {
+        let names: Vec<String> = self
+            .env
+            .comps
+            .iter()
+            .filter(|c| c.origin != Origin::User && c.param("layout").is_some())
+            .map(|c| format!("`<{}>`", c.name))
+            .collect();
+        names.join(" and ")
+    }
+
+    /// Why an element of type `t` has no place in the world (every alternative of it), for
+    /// placement attributes: items, drops, trades, lore, pages and records are data, a road
+    /// design is drawn by the road, the map has no parent.
+    fn not_in_world(&self, t: &Ty) -> Option<&'static str> {
+        const DATA: [(&str, &str); 8] = [
+            (
+                "Item",
+                "an item is in an inventory or a container, not in the world",
+            ),
+            ("Drop", "a drop is what an entity leaves when it dies"),
+            ("Trade", "a trade is an offer of a villager"),
+            ("Lore", "lore is lines of an item's tooltip"),
+            ("Page", "a page is in a book"),
+            ("Record", "a record is data and takes no place"),
+            ("Road", "a road design is drawn along the road"),
+            (
+                "Map",
+                "the map is the whole world, with no parent to place it",
+            ),
+        ];
+        DATA.iter()
+            .find(|(k, _)| self.env.is_kind(t, k))
+            .map(|(_, why)| *why)
     }
 
     pub(super) fn is_item_kind(&self, t: &Ty) -> bool {
@@ -2172,6 +2290,67 @@ fn e_holds_elements(expected: Option<&Ty>) -> bool {
 
 /// The outermost expressions of a block's statements, in source order (the statements a
 /// `build` may hold).
+/// Every expression written in markup `n` (attribute values, `{...}`, template conditions and
+/// ranges, string interpolations), the markup of its element values included.
+fn node_exprs<'a>(n: &'a Node, out: &mut Vec<&'a ast::Expr>) {
+    fn str_exprs<'a>(s: &'a ast::StrLit, out: &mut Vec<&'a ast::Expr>) {
+        for p in &s.parts {
+            if let ast::StrPart::Expr(x) = p {
+                out.push(x);
+            }
+        }
+    }
+    fn expr<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
+        out.push(e);
+        visit_expr(e, &mut |x| {
+            if let ast::ExprKind::Element(el) = &x.kind {
+                element(el, out);
+            }
+        });
+    }
+    fn element<'a>(el: &'a ast::Element, out: &mut Vec<&'a ast::Expr>) {
+        for a in &el.attrs {
+            match &a.value {
+                AttrValue::Expr(e) => expr(e, out),
+                AttrValue::Str(s) => str_exprs(s, out),
+                AttrValue::Flag => {}
+            }
+        }
+        for c in &el.children {
+            node_exprs(c, out);
+        }
+    }
+    match n {
+        Node::Element(el) => element(el, out),
+        Node::Text(s) => str_exprs(s, out),
+        Node::Expr(e) => expr(e, out),
+        Node::For(f) => {
+            expr(&f.iter, out);
+            for c in &f.body {
+                node_exprs(c, out);
+            }
+        }
+        Node::If(i) => {
+            for (c, body) in &i.branches {
+                expr(c, out);
+                for n in body {
+                    node_exprs(n, out);
+                }
+            }
+            for n in i.else_body.iter().flatten() {
+                node_exprs(n, out);
+            }
+        }
+        Node::Pick(p) => {
+            for b in &p.branches {
+                for n in &b.body {
+                    node_exprs(n, out);
+                }
+            }
+        }
+    }
+}
+
 fn block_exprs<'a>(b: &'a ast::Block, out: &mut Vec<&'a ast::Expr>) {
     use ast::StmtKind::*;
     for s in &b.stmts {

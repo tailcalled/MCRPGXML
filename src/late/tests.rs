@@ -335,7 +335,7 @@ fn a_param_that_needs_an_element_cant_get_a_dropped_one() {
             let b = place(<post/>, vec(4, 0, 0));
             place(<needs b={b}/>, vec(8, 0, 0)); } }
          component needs(b: ref Prop) -> Prop { fn build(box: Box) { box.set(0, 0, 0, \"stone\"); }
-            on use() { sound(b, \"block.bell.use\"); } }",
+            pub fn ring() { sound(b, \"block.bell.use\"); } }",
         "<row/>",
     );
     assert!(e.contains("`<needs>` needs an element for `b`"), "{e}");
@@ -498,7 +498,7 @@ fn late_scripts_work_and_originals_find_late_elements() {
                 pub fn ring() {{ rung = true; total += 1; }} }}
              component row() -> Prop {{ fn build(box: Box) {{ box.set(0, 0, 0, \"gold_block\");
                 place(<bell id=\"late_bell\"/>, vec(4, 0, 0)); }}
-                on use() {{ #late_bell.ring(); }} }}"
+                on start {{ #late_bell.ring(); }} }}"
         ),
         "<bell/><row/>",
     );

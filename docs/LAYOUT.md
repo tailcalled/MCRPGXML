@@ -66,7 +66,7 @@ coordinates after realize, turned with the build: `Realized::marks`, and in the 
 
 **Reactive builds** (`build.rs`): a build whose params or properties read runtime true/false
 or enum state (`<lamp_post lit={lamp_lit}/>`) runs once more per combination of their values
-(at most 16 combinations, `MAX_BUILD_VARIANTS`; more is a warning and the rest stay at their
+(at most 16 combinations, the limit `build_variants`; more is a warning and the rest stay at their
 initial value). Its footprint is the union of every run's bounding box (`Builds::extent`); the
 blocks kept and drawn are the initial run's, at their place inside that union. Errors any run
 meets are reported once. A build that uses any other runtime value (an `int` counter, a `real`,
@@ -421,7 +421,7 @@ end, with a road that draws no path, only wisps ("Decks", above).
 
 ### Turns
 
-`<turn dir="left|right" angle={...}/>` (90 degrees if `angle` is left out; any angle) or
+`<turn dir="left|right" angle={...}/>` (90 degrees if `angle` is left out; any angle; or a signed `angle` alone, negative left) or
 `<turn align="left|nearest|right"/>` changes the route's heading for everything after it
 (`layout/frame.rs`, `layout/canvas.rs`, `route::area`, `route::map`). It goes between the areas
 of a map (a turn before the first area starts the road that way), or between the things along an
