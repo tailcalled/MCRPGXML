@@ -176,11 +176,6 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
-- **Emberwick doesn't fit its `length` on seeds 3, 5, 10, 18** since villages are rounder (2026-12-05). `length` stays a plain
-  range with an error when contents don't fit (user: "if it doesn't fit, fix it"). Fix: Emberwick's range goes up, which first needs
-  the two terrain defects a longer Lamplighter shows at seed 42: a 27-48 column wall near (60..70, 182..190)
-  (`the_far_terrain_rises_from_the_seam_without_walls`) and the shut grate one can walk round
-  (`the_lamplighter_map_has_no_way_out_and_still_water`).
 - **The road may brush a deep side path at the head of an area** (found by the gallery, 2026-12-04, in a map with a `<turn>`; seed 7
   before `road.winding` was halved there): "the route runs into itself: `<roofs>` and the road overlap by 3 x 1 blocks". The first side path
   stands abreast of the arch at `road_entry`, and the connecting road, 5 wide, still bends as it comes in. Either layout keeps the road's

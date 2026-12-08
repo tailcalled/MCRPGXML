@@ -40,6 +40,8 @@ pub const MARGIN: i32 = 80;
 const NEAR_WEIGHT: f32 = 0.85;
 /// Near and far terrain blend over this many blocks either side of the seam.
 const SEAM: f32 = 3.0;
+/// How far past the seam the mountains' rise starts (`mountain`): before it only foothills.
+const MOUNTAIN_FOOT: f32 = 10.0;
 /// Where the barrier band starts, beyond the playable strip (plus up to `BAND_WOBBLE`).
 pub const BAND_START: f32 = 6.0;
 const BAND_WOBBLE: f32 = 14.0;
@@ -1730,13 +1732,15 @@ fn road_columns(
 /// (3 to 9 blocks) over the first twenty blocks, then a rise that is gentle at the foot and
 /// steepens toward the crests (concave, as worn mountainsides are; v1 to v5 rose at once and
 /// eased off higher up, a wall at the foot), ridged crests up to 60 above, over 80 blocks.
-/// Rock shows only where it's steep. The cliffs edge and the mountain over an underground
-/// area both use it.
+/// The rise starts `MOUNTAIN_FOOT` blocks past the seam (v8 started it at the seam, so under
+/// a high crest the foothills and the rise climbed together, 8 or 9 blocks in 6 over long
+/// stretches). Rock shows only where it's steep. The cliffs edge and the mountain over an
+/// underground area both use it.
 fn mountain(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
     let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
     let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
     let foot = smoothstep(-4.0, 20.0, e) * (3.0 + 6.0 * body);
-    let u = (e.max(0.0) / 80.0).min(1.0);
+    let u = ((e - MOUNTAIN_FOOT).max(0.0) / 80.0).min(1.0);
     let rise = 0.6 * u * u * (3.0 - 2.0 * u) + 0.4 * u;
     foot + rise * (16.0 + 44.0 * crest)
 }

@@ -319,7 +319,11 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    Where the edge is cliffs the target is the **mountains** (`shape::mountain`, v6: rolling
    foothills of 3 to 9 blocks over the first twenty blocks past the seam, then a rise over 80
    blocks that is gentle at the foot and steepens toward ridged crests up to 60 above; v1 to v5
-   rose at once and eased off higher up, a wall at the foot).
+   rose at once and eased off higher up, a wall at the foot). The rise starts 10 blocks past
+   the seam (`MOUNTAIN_FOOT`): v8 started it at the seam, and under a high crest the foothills
+   and the rise climbed together, 8 or 9 blocks in 6 over stretches of 35 to 85 columns (behind
+   Emberwick's village at seed 42 once Emberwick was longer, and where cliffs meet a forest edge
+   north of Emberwick; test `far_terrain_kinds_blend_where_edges_change`).
    Rock shows only where the land is steep, so the lower slopes stay green. (v2 added a tiered
    "foot" of up to 22 blocks on top of everything behind the band: sheer and grey; the user
    preferred v1.) **By the sea** (v4) mountains ease down: their height above the land scales
@@ -413,9 +417,14 @@ and painting carves it out of the rock.
   floor (road block, slab on a half step). A site standing on the road takes the road's level.
   (`climb` was a parameter of the lamplighter's `tunnel` that nothing read: removed, so writing
   it is an error; its last tunnel is now natural cave.)
-- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high, its sides
-  and vault ragged by noise, each column carved from the route point nearest it at its
-  distance from the road (so it follows a turn; v8: v7 carved along x); a **room** for every
+- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high (beside
+  wider paving and border as much wider: the road's **kerb**, `RoadWidth::kerb`), its sides and
+  vault ragged by noise, each column carved from the route point nearest it at its distance
+  from the kerb (so it follows a turn; v8: v7 carved along x). Not from the bed: its verge is
+  room for what stands along the road, and nothing does inside a mountain (v8 carved round the
+  bed, so the Lamplighter's road lamps made its tunnel 9 wide, past the hall's doorway frame).
+  So a room that frames its doorways from `road.width` and `road.border` shuts the tunnel
+  (test `a_tunnel_meets_a_dressed_room_by_its_doorways`); a **room** for every
   site in the stretch (`SiteIn::room`): its footprint up to its highest block, not past a
   mouth (an exit portal's forecourt is in the open; v7 roofed it over); a building's walls
   meet the rock, a site whose inherited `cave` is `worked` gets dressed walls (`palette.wall`)
@@ -463,9 +472,13 @@ and painting carves it out of the rock.
   in), the basin 4 below with steps down from each doorway and the pillars standing in it.
   Flooded, the water stands a block under the walkway, held by the basin's dressed walls, the
   steps under it waterlogged (`box.set(..., waterlogged: flooded)`), and a grate of iron bars
-  fills the far doorway; each doorway is a dressed frame out to the widest and highest the
-  passage beyond can be (7 by 7), so nothing gets past the grate's sides or over it (v4's grate
-  stood in the hall and you could walk round it). Draining swaps the water and the grate away
+  fills the far doorway; each doorway is as wide as the road's paving and border (at least 5)
+  and a dressed frame out to the widest and highest the tunnel beyond can be (the paving and
+  border and two more blocks each side, a block more as the hall may stand a block off the
+  road's middle; 8 high), from `road.width` and `road.border`, so nothing gets past the grate's
+  sides or over it (v4's grate stood in the hall and you could walk round it; v8's frame was a
+  fixed 7, and a tunnel carved round the lamps' verge ran round it). A hall too narrow for
+  the frame is an error. Draining swaps the water and the grate away
   and dries the steps.
 - **Supports keep clear**: a build's blocks overhead (a gallery's beams) take the floor cells
   under them for anything too tall to stand there; what doesn't fit between them stands anyway,

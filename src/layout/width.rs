@@ -5,7 +5,10 @@
 //! - the **paved** width: which cells get road blocks, slabs and steps, how wide a bridge is,
 //!   what a side path or an access road joins;
 //! - the **bed**: the whole strip the terrain levels and keeps clear. What stands beside the road
-//!   starts beside the bed, shoulders and tunnels are measured from it.
+//!   starts beside the bed, shoulders are measured from it;
+//! - the **kerb**: the paving and its border, without the verge's room for what stands along the
+//!   road. Inside a mountain nothing stands along it (`<along>` places nothing there), so a
+//!   tunnel is carved round the kerb, not the bed.
 //!
 //! Both come from the road's design, the instance of the inherited `road` every element with a road
 //! has ([`Instance::road`]): the bed is its `<road_bed>`'s `width` and the widest `<verge>` in it,
@@ -41,6 +44,8 @@ pub const WIDTHS: [i32; 4] = [1, 3, 5, 7];
 pub struct RoadWidth {
     pub bed: i32,
     pub paved: i32,
+    /// The paving and its border (at least `paved`, at most `bed`).
+    pub kerb: i32,
 }
 
 impl Default for RoadWidth {
@@ -49,6 +54,7 @@ impl Default for RoadWidth {
         RoadWidth {
             bed: ROAD_HALF,
             paved: ROAD_HALF,
+            kerb: ROAD_HALF,
         }
     }
 }
@@ -84,6 +90,7 @@ impl RoadWidth {
         WIDTHS.contains(&n).then_some(RoadWidth {
             bed: n / 2,
             paved: n / 2,
+            kerb: n / 2,
         })
     }
 
@@ -129,7 +136,11 @@ impl Measurer<'_> {
             let set = self.width_at(at, LANES).and_then(RoadWidth::paved);
             set.unwrap_or_else(|| {
                 let n = lane_of(street.paved);
-                RoadWidth { bed: n, paved: n }
+                RoadWidth {
+                    bed: n,
+                    paved: n,
+                    kerb: n,
+                }
             })
         };
         let width = own.unwrap_or_default();
@@ -157,6 +168,8 @@ impl Measurer<'_> {
         d.lanes = lanes(bed, d.width);
         let yes =
             |n: &Instance, name: &str| matches!(self.attrs.value(n, name), Some(Value::Bool(true)));
+        // (The kerb: the bed's own strip, the paving and its border; the bed adds the verge.)
+        let kerb = |width: &str| self.attrs.int(bed, width).unwrap_or(1) / 2;
         let strip = |width: &str, of_lanes: bool| {
             let verge = nodes
                 .iter()
@@ -164,10 +177,12 @@ impl Measurer<'_> {
                 .filter_map(|n| self.attrs.int(n, "width"))
                 .max()
                 .unwrap_or(0);
-            self.attrs.int(bed, width).unwrap_or(1) / 2 + verge.max(0)
+            kerb(width) + verge.max(0)
         };
         d.width.bed = d.width.paved.max(strip("width", false));
+        d.width.kerb = d.width.paved.max(kerb("width")).min(d.width.bed);
         d.lanes.bed = d.lanes.paved.max(strip("lane_width", true));
+        d.lanes.kerb = d.lanes.paved.max(kerb("lane_width")).min(d.lanes.bed);
         if let Some(w) = self.attrs.real(bed, "winding") {
             d.winding = w.clamp(0.0, 1.0);
         }
@@ -321,6 +336,7 @@ pub fn between(a: RoadWidth, b: RoadWidth, i: usize, n: usize) -> RoadWidth {
     RoadWidth {
         bed: step(a.bed, b.bed),
         paved: step(a.paved, b.paved),
+        kerb: step(a.kerb, b.kerb),
     }
 }
 
@@ -329,7 +345,11 @@ mod tests {
     use super::*;
 
     fn w(n: i32) -> RoadWidth {
-        RoadWidth { bed: n, paved: n }
+        RoadWidth {
+            bed: n,
+            paved: n,
+            kerb: n,
+        }
     }
 
     #[test]
@@ -347,8 +367,16 @@ mod tests {
 
     #[test]
     fn bed_and_paving_change_on_their_own() {
-        let a = RoadWidth { bed: 4, paved: 1 };
-        let b = RoadWidth { bed: 4, paved: 2 };
+        let a = RoadWidth {
+            bed: 4,
+            paved: 1,
+            kerb: 1,
+        };
+        let b = RoadWidth {
+            bed: 4,
+            paved: 2,
+            kerb: 2,
+        };
         let mid: Vec<RoadWidth> = (0..=13).map(|i| between(a, b, i, 13)).collect();
         assert!(mid.iter().all(|w| w.bed == 4));
         assert_eq!((mid[0].paved, mid[13].paved), (1, 2));

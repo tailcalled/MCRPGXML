@@ -1204,10 +1204,28 @@ fn underground_holds(o: &Out) {
     for &p in &bars {
         open.set_block(p, air).unwrap();
     }
-    assert!(
-        bars.is_empty() || !reach(&o.world),
-        "the grate is shut, but the road beyond the mountain can be walked to"
-    );
+    if !bars.is_empty()
+        && let Some(way) = walk::way_to(
+            &o.terrain,
+            &o.world,
+            (o.spawn.x, o.spawn.z),
+            (past.0, past.1),
+        )
+    {
+        // Where the way goes into and out of the carved space.
+        let carved =
+            |&(x, _, z): &(i32, i32, i32)| caves.cells.get(x, z).is_some_and(|c| c.carved());
+        let turns: Vec<_> = way
+            .windows(2)
+            .filter(|w| carved(&w[0]) != carved(&w[1]))
+            .map(|w| (w[1], if carved(&w[1]) { "in" } else { "out" }))
+            .collect();
+        panic!(
+            "the grate is shut, but the road beyond the mountain can be walked to: {} steps, \
+             into and out of the carved space at {turns:?}",
+            way.len(),
+        );
+    }
     assert!(
         reach(&open),
         "the road beyond the mountain can be walked to from the spawn (the grate open)"
@@ -3600,4 +3618,142 @@ fn the_land_ends_soon_after_the_road() {
             );
         }
     }
+}
+
+/// The tunnel is as wide as the road's paving and border (and a little more), not its bed, so a
+/// room that frames its doorways from `road.width` and `road.border` (as the Lamplighter's hall
+/// does) shuts it with bars in the far one; and the paving reaches the door uncut. v8 carved the
+/// tunnel round the bed, which the road lamps' verge (`road.thing`) widened though nothing
+/// stands along a road inside a mountain: 9 wide, round the hall's frame for 7 (seed 0 of the
+/// Lamplighter with a longer Emberwick). Two roads: 3 wide with lamps, and 7 wide with a border.
+#[test]
+fn a_tunnel_meets_a_dressed_room_by_its_doorways() {
+    let src = |road: &str| {
+        format!(
+            r#"
+component sluice() -> Prop {{
+    fn build(box: Box) {{
+        let w = 21;
+        let d = 11;
+        let c = w / 2;
+        for x in 0..w {{
+            for z in 0..d {{
+                box.set(x, -1, z, "polished_andesite");
+            }}
+        }}
+        // A doorway at each end as wide as the paving and border, framed out to two blocks
+        // past them (as far as the tunnel reaches) and 8 high; bars in the far one.
+        let kerb = road.width / 2 + (if road.border == none {{ 0 }} else {{ 1 }});
+        let frame = kerb + 2;
+        for x in c - frame..c + frame + 1 {{
+            for y in 0..8 {{
+                let open = x >= c - kerb && x <= c + kerb && y < 5;
+                for z in [0, d - 1] {{
+                    if !open {{
+                        box.set(x, y, z, "stone_bricks");
+                    }} else if z == d - 1 {{
+                        box.set(x, y, z, "iron_bars");
+                    }}
+                }}
+            }}
+        }}
+    }}
+}}
+component tmap() {{
+    <map title="T" edge="cliffs">
+        <area length={{40}} biome="meadow">
+            <chest side="left"/>
+        </area>
+        <area underground length={{70}} biome="meadow" palette.wall="stone_bricks" {road}>
+            <sluice side="center" cave="worked"/>
+        </area>
+        <area length={{40}} biome="meadow">
+            <chest side="left"/>
+        </area>
+    </map>
+}}
+"#
+        )
+    };
+    let roads = [
+        ("road.width={3} road.thing={<chest/>} road.every={6}", 1),
+        ("road.width={7} road.border=\"stone_bricks\"", 3),
+    ];
+    for (road, paved) in roads {
+        for seed in 0..3 {
+            let o = run(&src(road), seed).unwrap_or_else(|d| panic!("{road}: {d:?}"));
+            let s = o.terrain.shaped();
+            let &(k_in, k_out) = s.caves.stretches_k.first().expect("an underground stretch");
+            // The paving is carved across its whole width, from a few points inside each mouth
+            // (where the stretch's first and last points' neighbours outside take over).
+            for k in k_in + 4..k_out - 3 {
+                let (x, z, _) = s.route[k];
+                let (sx, sz) = cave::grid_step(&s.route, k);
+                for o2 in -paved..=paved {
+                    let (cx, cz) = (x - sz * o2, z + sx * o2);
+                    assert!(
+                        s.caves.cells.get(cx, cz).is_some_and(|c| c.carved()),
+                        "{road}, seed {seed}: the paving is cut at ({cx}, {cz}) (road point {k})"
+                    );
+                }
+            }
+            let past = s.route.get(k_out + 6).expect("road beyond");
+            if let Some(way) = walk::way_to(
+                &o.terrain,
+                &o.world,
+                (o.spawn.x, o.spawn.z),
+                (past.0, past.1),
+            ) {
+                let bars: Vec<(i32, i32, i32)> = way
+                    .iter()
+                    .copied()
+                    .filter(|&(x, y, z)| {
+                        (y - 1..=y + 2).any(|yy| {
+                            (-1..=1).any(|dz| {
+                                (-1..=1).any(|dx| {
+                                    id_at(&o.world, BlockPos::new(x + dx, yy, z + dz))
+                                        == "minecraft:iron_bars"
+                                })
+                            })
+                        })
+                    })
+                    .collect();
+                panic!(
+                    "{road}, seed {seed}: the way on goes round the barred doorway, past {bars:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the areas' edges differ, mountains meet forest hills without a wall, also far from
+/// the road where the border between them wanders. The wall was the mountains' foot: their
+/// foothills and their rise climbed together from the seam, 9 in 6 (seeds 2, 7 and 9 here; the
+/// Lamplighter at seed 42 with a longer Emberwick, behind its village and north of it), until
+/// the rise started past the foothills (`shape::MOUNTAIN_FOOT`).
+#[test]
+fn far_terrain_kinds_blend_where_edges_change() {
+    let src = r#"
+component tmap() {
+    <map title="T">
+        <area length={90} biome="meadow" edge="cliffs"><chest side="left"/></area>
+        <area length={90} biome="forest" edge="forest"><chest side="right"/></area>
+        <area length={90} biome="meadow" edge="cliffs"><chest side="left"/></area>
+    </map>
+}
+"#;
+    let mut walls = Vec::new();
+    for seed in 0..10 {
+        let o = run(src, seed).unwrap_or_else(|d| panic!("{d:?}"));
+        let (runs, _) = seam_walls(&o);
+        if let Some(r) = runs.first().filter(|r| r.len() > 20) {
+            walls.push(format!(
+                "seed {seed}: {} columns from {:?} to {:?}",
+                r.len(),
+                r.iter().min().unwrap(),
+                r.iter().max().unwrap()
+            ));
+        }
+    }
+    assert!(walls.is_empty(), "walls past the seam: {walls:?}");
 }
