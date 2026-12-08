@@ -5,8 +5,9 @@
 //!
 //! - code that can wait, by itself or through what it calls, must have a policy (an error names
 //!   the statement that waits and explains the four words);
-//! - so must code that comes back to itself (the error gives the chain, from
-//!   [`super::reentry`]); one with a result can only be `concurrent` there;
+//! - code that comes back to itself without waiting needs none: it follows its policy if it has
+//!   one, else it is `concurrent`; one with a result can only be `concurrent` (an error gives the
+//!   chain, from [`super::reentry`]);
 //! - on code that does neither it changes nothing: a warning;
 //! - `on start` runs once per world, so it needs none, and one on it is a warning too;
 //! - an `exclusive` or `queued` function can't wait for a call of itself (an error).
@@ -123,44 +124,10 @@ impl<'a> Checker<'a> {
                         self.error(d);
                     }
                     (None, Some(chain), _) if !once => self.needs_policy(what, code.at, chain),
-                    (None, None, Some(steps)) => {
-                        self.reenters_without_policy(&re, what, code.at, steps, code.result)
-                    }
                     _ => {}
                 }
             }
         }
-    }
-
-    /// The error for code that comes back to itself without a policy (and never waits).
-    fn reenters_without_policy(
-        &mut self,
-        re: &Reentry<'_>,
-        what: &str,
-        at: Span,
-        steps: &[Step],
-        result: bool,
-    ) {
-        let d = Diagnostic::error(
-            at,
-            format!(
-                "`{what}` can come back to itself while it runs, so its calls can overlap: say what happens then"
-            ),
-        );
-        let mut d = with_chain(re, d, steps);
-        if result {
-            d = d
-                .note(format!(
-                    "`concurrent {what}`: {}",
-                    Policy::Concurrent.explain()
-                ))
-                .note("it has a result, so it can only be `concurrent`: an `exclusive`, `queued` or `restarting` call made while one runs would have no result to give back");
-        } else {
-            for p in Policy::ALL {
-                d = d.note(format!("`{} {what}`: {}", p.word(), p.explain()));
-            }
-        }
-        self.error(d);
     }
 
     /// An `exclusive` or `queued` function that waits for a call of itself (by name, in its own

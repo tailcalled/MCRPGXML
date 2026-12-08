@@ -262,7 +262,7 @@ sub-routine run as each entity a selector finds). Block ends: `Jump`, `Branch`, 
 - Assignments: `=`, `+=`, `-=` to state or `let`s.
 
 **Functions that come back to themselves** (recursion, or through a `when` or an `emit`) follow
-their policy (docs/proposals/script-ir.md, "Decisions"; `flow::policy`). `concurrent`: every call
+their policy, `concurrent` when they have none (docs/proposals/script-ir.md, "Decisions"; `flow::policy`). `concurrent`: every call
 has its own variables: whoever makes a call that can come back saves what it still needs on the
 stack. A function that never waits and comes back to itself with another policy gets a wrapper:
 `exclusive` ignores the inner call; `queued` puts its arguments in line and runs it when the running
@@ -332,8 +332,9 @@ calls were given; a `when` in a `for` member is a block per element; frames tagg
 - `exclusive` and `queued` lock: a frame of one, and every frame it waits for, is tagged
   `<ns>.lock`, and a question asked there is shown again to whoever calls the locking function
   meanwhile (see Choices).
-- The checker wants a policy on whatever can wait or comes back to itself (`check::reentry`, the same graph as
-  `flow::link`, per component), and warns about one on what does neither.
+- The checker wants a policy on whatever can wait, and warns about one on what neither waits nor comes back to
+  itself (`check::reentry`, the same graph as `flow::link`, per component); code that comes back without waiting
+  needs none (it runs `concurrent`), but one with a result can only be `concurrent`.
 
 **Cost.** With no frames, the tick function tests one score. With `n` frames: `time query`,
 one `execute as @e[type=marker,tag=<ns>.frame,x=..,y=..,z=..,distance=..0.5]` (with a position

@@ -444,9 +444,8 @@ component cat_spot() {
   function that can wait (`fork` and `emit` don't count). A function **comes back to itself** if running it can run
   it again before it ends: it calls itself (perhaps through other functions), sets state that wakes a `when` which
   calls it, or emits an event whose handler calls it (`fork` counts here too). Every function, handler and `when`
-  block that can wait or comes back to itself **must have a policy** (an error otherwise, which shows the chain:
-  "`a` calls `b`, which emits `x`, handled by `on x`, which calls `a`"); the policy says what a new call does while
-  one runs:
+  block that can wait **must have a policy** (an error otherwise); the policy says what a new call does while one
+  runs:
 
 | Policy | A call while one runs | Use for |
 |---|---|---|
@@ -456,10 +455,13 @@ component cat_spot() {
 | `concurrent` | runs alongside, with its own variables | per-player effects, helpers whose callers decide |
 
 - `on start` needs no policy. A policy on code that neither waits nor comes back to itself is a warning.
+- Code that comes back to itself without waiting needs no policy: it follows its policy if it has one, else it is
+  `concurrent`. So plain recursion, and a one-shot `when c && !done { done = true; ... }`, need no word.
 - An `exclusive` or `queued` function that waits for a call of itself is an error. A function that waits may call
   itself; each call has its own variables.
-- A function with a result that comes back to itself can only be `concurrent`: an ignored, queued or stopped call
-  would have no result to give back.
+- A function with a result that comes back to itself can only be `concurrent` (or have no word): an ignored, queued
+  or stopped call would have no result to give back. The error shows the chain: "`a` calls `b`, which emits `x`,
+  handled by `on x`, which calls `a`".
 - Whether code comes back to itself is decided per component, not per placement: a store to one lamp's state counts
   as waking every lamp's `when`.
 
@@ -648,8 +650,7 @@ What an author meets most:
   children packed beside it. A tag or attribute one letter off a known one is an error with "did you mean".
 - "can't go here": a child whose kind its parent doesn't take; the note lists what is allowed.
 - "`x` may be none": an action on an optional (section 4); the notes give `x?`, `x ?? d` and a check.
-- "can wait, so it may be started again while it runs" or "can come back to itself while it runs": add a policy
-  (section 11.3).
+- "can wait, so it may be started again while it runs": add a policy (section 11.3).
 - "an `ItemType` is a bare name, not a string literal": `player.has(bread)`.
 - "is markup to place, so it has no ...": a blueprint used as an instance; put a `ref` on the placed element.
 - "only known at runtime": `T.all`, state or a runtime value where the compiler needs a value now.

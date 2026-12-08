@@ -828,8 +828,8 @@ fn every_generated_function_ends_in_a_return_when_run_by_return_run() {
 fn functions_that_call_each_other_run_each_call_to_its_end() {
     let c = build(&map(
         "state n: int = 0;
-    concurrent fn a() { n += 1; if n < 3 { b(); } }
-    concurrent fn b() { a(); }
+    fn a() { n += 1; if n < 3 { b(); } }
+    fn b() { a(); }
     fn go() { a(); }",
         "",
     ));

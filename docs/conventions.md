@@ -340,8 +340,8 @@ there (usually the map). Pass a value with the event rather than calling up into
 - **Items are bare names in scripts**: `player.holds(cellar_key)`, not `"cellar_key"`. A ref, param, state or local
   with an item's name (`ref="lantern"`) hides that item in its component: name refs after their role (`ref="ask"`).
 - **`player` after a wait** may have left: `player?.give(x)`. In `pub fn`s, `when` blocks and custom-event handlers too.
-- **Code that waits needs a policy**; a line of dialogue waits. A talk handler is `exclusive`. So does code that comes
-  back to itself while it runs (recursion, a `when` it wakes, an `emit` whose handler calls it); the error shows how.
+- **Code that waits needs a policy**; a line of dialogue waits. A talk handler is `exclusive`. Code that only comes back
+  to itself without waiting (recursion, a one-shot `when`) needs none.
 - **`wait` durations are known when compiled**: `wait if hard { 8s } else { 15s };`, not `wait n * 1s;`.
 - **Runtime state is `int`, `real`, `bool` or an enum**: a `text` state is dropped; use an enum.
 - **An `id` inside a component** limits it to one placement; use `ref` for things inside reusable components.

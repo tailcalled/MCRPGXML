@@ -361,8 +361,11 @@ where this file and the design disagree, the design wins and this file lists the
   and world.
 - **Concurrency policies** (`exclusive`/`queued`/`restarting`/`concurrent` before `fn`, `on` or
   `when`, `src/check/policy.rs`; LANGUAGE.md §10): code that can wait must have one (an error with
-  a label at the statement that waits, through the calls to it, and a note per word); on code that
-  never waits, and on `on start` (once per world), one is a warning. "Waits" is the script
+  a label at the statement that waits, through the calls to it, and a note per word). Code that
+  comes back to itself while it runs without waiting (`src/check/reentry.rs`: recursion, or through
+  a `when` a store wakes or an `emit` whose handler calls it, per component) needs none (it runs
+  `concurrent`); a function with a result there can only be `concurrent` (an error with the chain).
+  On code that neither waits nor comes back, and on `on start` (once per world), one is a warning. "Waits" is the script
   compiler's rule (`Checker::block_wait`): a `wait`, `wait until`, dialogue line or `choose` (also
   inside `parallel`/`cutscene`/`if`/loops), or a call statement of a user function that waits;
   `fork` and `emit` don't count. An `exclusive` or `queued` function that reaches a call statement

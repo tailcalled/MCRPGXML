@@ -1,6 +1,8 @@
 //! Which functions, handlers and `when` blocks can come back to themselves while they run
 //! (docs/proposals/script-ir.md, "Decisions"): their calls can overlap even when they never
-//! wait, so they need a policy ([`super::policy`]).
+//! wait. They need no policy for that (no word means `concurrent`), but a function with a result
+//! can only be `concurrent` there, and a policy on them is no "changes nothing" warning
+//! ([`super::policy`]).
 //!
 //! The same notion as the script compiler's call graph (`script::flow::link`): an edge goes from
 //! a piece of code to what it runs *in place*:
@@ -15,8 +17,8 @@
 //! The compiler reads its graph off the IR of each placed instance, after expansion; the checker
 //! runs before both, so this is the same graph per component: a function comes back to itself
 //! here if it can in some placement. Instances of one component are not told apart (a store to
-//! one lamp's state wakes every lamp's `when` here), which may ask for a policy where a
-//! particular map never overlaps; it never misses a placement where one does.
+//! one lamp's state wakes every lamp's `when` here), which may forbid a policy on a function
+//! with a result where a particular map never overlaps; it never misses a placement where one does.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

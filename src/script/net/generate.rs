@@ -149,11 +149,17 @@ impl Gen {
         }
         guard(&mut p.main, &from_inner);
         // The inner component's code can come back to itself through `main` (it emits, or sets what a `when` there
-        // watches, and `main` calls it again), so it states a policy too: one that can't wait for a call of itself.
+        // watches, and `main` calls it again). It needs no policy for that (none is `concurrent`), but some get one
+        // that can't wait for a call of itself, so that `restarting` is tried there too.
         if let Some(c) = &mut p.inner {
             for code in c.codes.iter_mut().filter(|c| c.policy.is_none()) {
                 let ret = matches!(&code.head, Head::Fn { ret: Some(_), .. });
-                code.policy = Some(if ret || self.one_in(2) { "concurrent" } else { "restarting" });
+                code.policy = match self.r.below(3) {
+                    0 => None,
+                    1 => Some("concurrent"),
+                    _ if ret => Some("concurrent"),
+                    _ => Some("restarting"),
+                };
             }
         }
         self.runs(&mut p);
@@ -818,7 +824,9 @@ fn reads_state(e: &Expr, c: &Comp) -> bool {
 }
 
 /// Finds the code that can come back to itself while it runs (`again`: what the inner component
-/// may run), and has it take fuel; what never waits also gets a policy.
+/// may run), and has it take fuel. What never waits may have no policy there (it runs
+/// `concurrent`) or any of the four, so that the runtime is tried with each; one with a result
+/// can only be `concurrent`.
 fn guard(c: &mut Comp, again: &BTreeSet<String>) {
     let key = |i: usize, code: &Code| match &code.head {
         Head::Fn { name, .. } => name.clone(),
@@ -911,11 +919,11 @@ fn guard(c: &mut Comp, again: &BTreeSet<String>) {
         };
         if code.policy.is_none() {
             let n = code.body.len() + i;
-            code.policy = Some(if ret.is_some() {
-                "concurrent"
-            } else {
-                POLICIES[n % 4]
-            });
+            code.policy = match (n % 5, ret) {
+                (4, _) => None,
+                (_, Some(_)) => Some("concurrent"),
+                (k, None) => Some(POLICIES[k]),
+            };
         } else if matches!(code.policy, Some("exclusive" | "queued")) {
             // One that waits for a call of itself can't be either.
             code.policy = Some("concurrent");
