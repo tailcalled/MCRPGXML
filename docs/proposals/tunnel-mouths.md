@@ -1,0 +1,45 @@
+# Proposal: a tunnel mouth is a hole in the mountain's own cliff (2026-12-08)
+
+Status: **draft for the user.**
+
+## What the user wanted (and v5 misread)
+
+"A natural, unified cliff for the mountain, where the mouth was part of that cliff, as opposed to the previous scenario where
+there was an extra cliff extending outwards from the mountain with the mouth embedded there" (user, 2026-12-08). v5 read the
+complaint "mouths aren't pushed into the mountain face" as "push the mouth deeper", and added a rock face and wings round
+each mouth (`cave::mouth_faces`); v6 gave the wings the mountain's slope. The result at the Underdelve's exit: a flat wall,
+and sheer cliffs above it.
+
+## How it works now (docs/TERRAIN.md, "Carving", "Cover")
+
+Five mechanisms, combined by taking the highest at each column, none aware of the others:
+1. **The mountain** over the underground stretch (`shape::mountain`), its foot 16 blocks before each mouth.
+2. **Cover cones** (`cave::cover`): 4 blocks over every carved column, falling away at 2.2 per block (steeper than the
+   mountain: sheer where they stand above it).
+3. **A cutting** outside each mouth, its sides rising 1.1 per block, closing in near the mouth.
+4. **A face and wings** over each mouth (`cave::mouth_faces`): 14 blocks over the road at the portal, wings forward up to 12
+   blocks, fading 16-32 blocks to the sides whatever the mountain does.
+5. **The portal**, a thing on the road (`tunnel_mouth` in the Lamplighter), the terrain shaped round it.
+
+Every later fix (wings, flats, the forecourt's roof, `no_flats_at_mouths`) patches how these overlap.
+
+## Proposal
+
+- **One surface, the mountain's.** Where the road meets the mountain, the mountain's own shape is a **cliff**: along its foot
+  line by the road it rises steeply to at least the opening plus the cover, and that cliff runs on along the flank both
+  ways, easing into the ordinary slope further off.
+- **Natural:** the foot line wanders (v4's straight foot was a complaint); the cliff's height varies, with ledges and some
+  overhang, and scree at its foot (as the sea stacks' faces).
+- **The mouth is where the road meets that cliff.** The road reaches the foot at the land's level, with **little or no
+  cutting** (user: cutting the road into the slope risks looking unnatural); where the land rises toward the cliff the
+  road follows it by its ordinary slope rules. The portal is set into the face there.
+- **Cover** (rock over every carved column) is a condition on the mountain's height, met by the mountain itself, never by
+  separate shapes.
+- **Removed:** the cover cones, the cutting, the face and wings, and the fixes for their overlaps.
+- **To watch:** a tunnel entered just past the foot needs the cliff high right there: the cliff's height rule, not a shape
+  of its own.
+
+## Before building
+
+Renders of both Underdelve mouths today (seed 42, several angles, close), and of the mountain's flank either side, so the
+change can be judged against them.
