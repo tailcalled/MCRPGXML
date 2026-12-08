@@ -364,9 +364,9 @@ component cat_spot() {
   something the runtime can't watch (`player.holds`, `party.near`, `party.random()`) is an error saying so. `chance()`
   there draws at compile time.
 - A runtime `{% if %}` where the world can't change afterwards (an item's name, an item a script gives) is an error.
-- **Block state**: a lever's `powered` and a door's, trapdoor's or fence gate's `open`. As an attribute it is how the block
-  starts (`<lever powered/>`) or a value it follows (`<oak_door open={gate_open}/>`). In code, `lever.powered` reads it (players
-  change it too) and `lever.powered = true;` sets it; the last writer wins. An `on:use` handler runs after the block has
+- **Block state**: a lever's `powered` and a door's, trapdoor's or fence gate's `open`. As an attribute it is how the
+  block starts (`<lever powered/>`) or a value it follows (`<oak_door open={gate_open}/>`). In code, `lever.powered` reads
+  it (players change it too) and `lever.powered = true;` sets it; the last writer wins. An `on:use` handler runs after the block has
   moved. Redstone isn't followed.
 - **Containers** `<chest locked>` can't be opened until `x.unlock()`; `x.lock()` again. A reactive `locked={c}` follows
   `c`. Rooms, floors and buildings: `lock_doors()` / `unlock_doors()` (iron doors in their place).
@@ -603,8 +603,9 @@ component pip() {
 
 ### 11.10 Entities
 - An entity element (`<villager>`, `<zombie>`) is placed once with the world. Attributes: `name`, `max_health`, `ai`,
-  `invulnerable`, `dormant` (still and unhurtable until `wake()`), `bossbar` (a `BarColour`), `profession` (a `Profession`), `effects={[effect("speed")]}`,
-  `tick={1s}`, equipment as slot children (`<iron_sword slot="mainhand"/>`), `<drop share>`, `<trade>`: `rmlc api`.
+  `invulnerable`, `dormant` (still and unhurtable until `wake()`), `bossbar` (a `BarColour`), `profession` (a
+  `Profession`), `effects={[effect("speed")]}`, `tick={1s}`, equipment as slot children (`<iron_sword
+  slot="mainhand"/>`), `<drop share>`, `<trade>`: `rmlc api`.
 - In code: `boss.health`, `boss.alive`, `boss.wake()`, `boss.teleport_to(x)`, `boss.look_at(x)`, `boss.effect(...)`,
   `boss.set_max_health(n)`, `boss.show_name(text)`.
 - `<spawner respawn={30s} leash={16} trigger="near">` holds one entity element per mob (a slot); a dead mob is made
