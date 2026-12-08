@@ -62,6 +62,6 @@ These two show only the revision, with the far peak and the Underdelve in one pi
 - N.10 Partly. The mountain's kind and the way the mouth sits at its foot (no recess, cutting or cliff) follow the decision, and the tests pass without exemptions. The renders suggest it does not yet read like the far mountains (N.7), and the facade over each opening stays as long as the foot is pinned to the plane.
 
 ## Main session's review
-- **N.11 (not merged yet)** `tm2-exit-ne.png`: the revision is a low grassy hill with a small stone facade round the
-  mouth, further from the far mountains than v8 or the trial. Not merged until the height question (N.7) is decided.
+- **N.11 (merged for the user to judge in the game)** `tm2-exit-ne.png`: the revision is a low grassy hill with a small stone facade round the
+  mouth, further from the far mountains than v8 or the trial. Merged anyway so the user can judge it in the game (user, 2026-12-08).
 - **N.12 (fine)** The constants are derived (N.3), the test exemptions are gone, the sea stacks are back to v8 exactly.
