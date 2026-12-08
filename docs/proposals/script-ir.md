@@ -15,10 +15,14 @@ by an agent that only read the code.
   test of the new one.
 - **Order of evaluation:** strictly left to right, each thing read when it is reached. `x += f()` is exactly `x = x + f()`. `&&`, `||`, `??` and
   `if` run only the side they need.
-- **Functions whose calls can overlap must say what happens** (extends `concurrent`/`exclusive`/`queued`/`restarting`): calls overlap when
-  the function waits, or when it can come back to itself while running (recursion, or through a `when` or an `emit`).
-  `concurrent`: each call has its own variables. `exclusive`: the inner call is ignored. `queued`: it runs afterwards. `restarting`: the
-  function starts over. A function with a result that comes back to itself can only be `concurrent`. No warnings for the old compiler.
+- **Code that can wait says what overlapping calls do** (user, 2026-12-03, restated 2026-12-08). Code that can wait or block
+  (`wait`, `wait until`, `choose`, a call to such code; `when` blocks and handlers too) needs `concurrent`, `exclusive`,
+  `queued` or `restarting`: that is what keeps two players from starting one conversation twice. **Code that comes back to
+  itself without waiting** (recursion, or through a `when` or an `emit`) needs no word: it follows its policy if it has
+  one, else `concurrent`. (Revised 2026-12-08: a requirement for that case had crept in from these notes, not from the
+  user; it made the one-shot `when c && !done { done = true; }` need a word.) `concurrent`: each call has its own
+  variables. `exclusive`: the inner call is ignored. `queued`: it runs afterwards. `restarting`: the function starts over. A
+  function with a result that comes back to itself can only be `concurrent`.
 - **A question inside a function that locks** (`choose` in an `exclusive` or `queued` fn; 2026-12-04). Calling one while it runs starts
   nothing new (or waits its turn), as before; **if the running call is waiting for an answer, the question is shown again**, to
   whoever called. The reason: the open question is what the lock is waiting for, so it must not get lost.
