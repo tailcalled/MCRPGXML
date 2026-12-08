@@ -30,9 +30,18 @@ Every later fix (wings, flats, the forecourt's roof, `no_flats_at_mouths`) patch
   ways, easing into the ordinary slope further off.
 - **Natural:** the foot line wanders (v4's straight foot was a complaint); the cliff's height varies, with ledges and some
   overhang, and scree at its foot (as the sea stacks' faces).
-- **The mouth is where the road meets that cliff.** The road reaches the foot at the land's level, with **little or no
-  cutting** (user: cutting the road into the slope risks looking unnatural); where the land rises toward the cliff the
-  road follows it by its ordinary slope rules. The portal is set into the face there.
+- **One cliff for the whole map** (user, 2026-12-08: a mouth's cliff mustn't look unlike every other cliff). The face,
+  ledges, overhang, rubble and rock-where-steep come from one rule, used by the `cliffs` edge, the sea stacks and the
+  underground area's mountain alike.
+- **Not a feature round the mouth:** the underground area's mountain ends in that cliff along its **whole foot line**,
+  from the strip's one edge to the other ("the range ends in a cliff here"); the extra steepness is that cliff's
+  ordinary height.
+- **Layout decides the mouth, the terrain follows it** (user: layout dependency). Layout places the portal, as now (the
+  area's first thing along the road, its back in the rock); the terrain lays the cliff's foot line **through the
+  portal's plane** where it crosses the road, and lets it wander elsewhere. Same order as today, where the foot is put 16
+  blocks before the mouth; no terrain decision feeds back into layout.
+- **The road reaches the foot at the land's level**, with **little or no cutting** (user: cutting the road into the slope
+  risks looking unnatural); where the land rises toward the cliff the road follows it by its ordinary slope rules.
 - **Cover** (rock over every carved column) is a condition on the mountain's height, met by the mountain itself, never by
   separate shapes.
 - **Removed:** the cover cones, the cutting, the face and wings, and the fixes for their overlaps.
