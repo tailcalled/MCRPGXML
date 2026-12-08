@@ -417,12 +417,14 @@ and painting carves it out of the rock.
   floor (road block, slab on a half step). A site standing on the road takes the road's level.
   (`climb` was a parameter of the lamplighter's `tunnel` that nothing read: removed, so writing
   it is an error; its last tunnel is now natural cave.)
-- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high (beside a
-  wider bed as much wider), its sides and vault ragged by noise, each column carved from the
-  route point nearest it at its distance from the road (so it follows a turn; v8: v7 carved
-  along x). Within 2 blocks of a dressed room or a building it is at most 7 wide
-  (`cave::DOOR_HALF`), whatever the bed: their own walls frame the doorways it comes in by, for a
-  passage that wide (test `a_tunnel_meets_a_dressed_room_by_its_doorways`); a **room** for every
+- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high (beside
+  wider paving and border as much wider: the road's **kerb**, `RoadWidth::kerb`), its sides and
+  vault ragged by noise, each column carved from the route point nearest it at its distance
+  from the kerb (so it follows a turn; v8: v7 carved along x). Not from the bed: its verge is
+  room for what stands along the road, and nothing does inside a mountain (v8 carved round the
+  bed, so the Lamplighter's road lamps made its tunnel 9 wide, past the hall's doorway frame).
+  So a room that frames its doorways from `road.width` and `road.border` shuts the tunnel
+  (test `a_tunnel_meets_a_dressed_room_by_its_doorways`); a **room** for every
   site in the stretch (`SiteIn::room`): its footprint up to its highest block, not past a
   mouth (an exit portal's forecourt is in the open; v7 roofed it over); a building's walls
   meet the rock, a site whose inherited `cave` is `worked` gets dressed walls (`palette.wall`)
@@ -470,11 +472,13 @@ and painting carves it out of the rock.
   in), the basin 4 below with steps down from each doorway and the pillars standing in it.
   Flooded, the water stands a block under the walkway, held by the basin's dressed walls, the
   steps under it waterlogged (`box.set(..., waterlogged: flooded)`), and a grate of iron bars
-  fills the far doorway; each doorway is a dressed frame out to the widest and highest the
-  passage beyond can be (7 by 7), so nothing gets past the grate's sides or over it (v4's grate
-  stood in the hall and you could walk round it; in v8 the map's wide road bed, the lamps'
-  verge, carved the tunnel 9 wide up to the hall, which stands a block off the road's centre
-  on some seeds, and it ran round the frame: hence `DOOR_HALF`). Draining swaps the water and the grate away
+  fills the far doorway; each doorway is as wide as the road's paving and border (at least 5)
+  and a dressed frame out to the widest and highest the tunnel beyond can be (the paving and
+  border and two more blocks each side, a block more as the hall may stand a block off the
+  road's middle; 8 high), from `road.width` and `road.border`, so nothing gets past the grate's
+  sides or over it (v4's grate stood in the hall and you could walk round it; v8's frame was a
+  fixed 7, and a tunnel carved round the lamps' verge ran round it). A hall too narrow for
+  the frame is an error. Draining swaps the water and the grate away
   and dries the steps.
 - **Supports keep clear**: a build's blocks overhead (a gallery's beams) take the floor cells
   under them for anything too tall to stand there; what doesn't fit between them stands anyway,

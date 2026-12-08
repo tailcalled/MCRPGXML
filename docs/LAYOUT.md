@@ -170,10 +170,12 @@ blocks on each side of the centre line (`RoadWidth`):
   know where the road is goes by it: what stands beside the road starts beside the bed, loose
   things keep off it, the narrowest area is 5 blocks wider than it on each side, a curve keeps its
   inner edge at least 5 blocks from its middle, and the self-intersection check (and its picture)
-  uses it.
+  uses it;
+- the **kerb** (`kerb`): the paving and its border, the bed without the verge's room for what stands
+  along the road. A tunnel is carved round it (nothing stands along a road inside a mountain).
 
-Both come from the road's design ("Road styles", below): the bed is its `<road_bed>` with the widest
-`<verge>` in it, the paving `road.width` as it is there. Nothing may assume that they are equal (they
+All come from the road's design ("Road styles", below): the bed is its `<road_bed>` with the widest
+`<verge>` in it, the kerb the `<road_bed>` alone, the paving `road.width` as it is there. Nothing may assume that they are equal (they
 are, unless the road has a border or things along it), or that the bed is at most 7 wide: at most 55.
 
 | Road | Its width |

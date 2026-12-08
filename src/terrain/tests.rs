@@ -3620,79 +3620,108 @@ fn the_land_ends_soon_after_the_road() {
     }
 }
 
-/// A dressed room frames its doorways for a passage 7 wide (like the Lamplighter's hall), so
-/// the tunnel meets it no wider than that, whatever its road's bed (`cave::DOOR_HALF`). A
-/// wide bed (here a 7-wide road) used to carve an 11-wide tunnel up to the room, which ran
-/// round the frame of the far doorway: with bars in it, the way on was still open (seed 0 of
-/// the Lamplighter with a longer Emberwick).
+/// The tunnel is as wide as the road's paving and border (and a little more), not its bed, so a
+/// room that frames its doorways from `road.width` and `road.border` (as the Lamplighter's hall
+/// does) shuts it with bars in the far one; and the paving reaches the door uncut. v8 carved the
+/// tunnel round the bed, which the road lamps' verge (`road.thing`) widened though nothing
+/// stands along a road inside a mountain: 9 wide, round the hall's frame for 7 (seed 0 of the
+/// Lamplighter with a longer Emberwick). Two roads: 3 wide with lamps, and 7 wide with a border.
 #[test]
 fn a_tunnel_meets_a_dressed_room_by_its_doorways() {
-    let src = r#"
-component sluice() -> Prop {
-    fn build(box: Box) {
-        let w = 13;
+    let src = |road: &str| {
+        format!(
+            r#"
+component sluice() -> Prop {{
+    fn build(box: Box) {{
+        let w = 21;
         let d = 11;
         let c = w / 2;
-        for x in 0..w {
-            for z in 0..d {
+        for x in 0..w {{
+            for z in 0..d {{
                 box.set(x, -1, z, "polished_andesite");
-            }
-        }
-        // A doorway at each end, 5 wide, framed out to 9 wide and 8 high; bars in the far one.
-        for x in c - 4..c + 5 {
-            for y in 0..8 {
-                let open = x > c - 3 && x < c + 3 && y < 5;
-                for z in [0, d - 1] {
-                    if !open {
+            }}
+        }}
+        // A doorway at each end as wide as the paving and border, framed out to two blocks
+        // past them (as far as the tunnel reaches) and 8 high; bars in the far one.
+        let kerb = road.width / 2 + (if road.border == none {{ 0 }} else {{ 1 }});
+        let frame = kerb + 2;
+        for x in c - frame..c + frame + 1 {{
+            for y in 0..8 {{
+                let open = x >= c - kerb && x <= c + kerb && y < 5;
+                for z in [0, d - 1] {{
+                    if !open {{
                         box.set(x, y, z, "stone_bricks");
-                    } else if z == d - 1 {
+                    }} else if z == d - 1 {{
                         box.set(x, y, z, "iron_bars");
-                    }
-                }
-            }
-        }
-    }
-}
-component tmap() {
+                    }}
+                }}
+            }}
+        }}
+    }}
+}}
+component tmap() {{
     <map title="T" edge="cliffs">
-        <area length={40} biome="meadow">
+        <area length={{40}} biome="meadow">
             <chest side="left"/>
         </area>
-        <area underground length={70} biome="meadow" palette.wall="stone_bricks" road.width={7}>
+        <area underground length={{70}} biome="meadow" palette.wall="stone_bricks" {road}>
             <sluice side="center" cave="worked"/>
         </area>
-        <area length={40} biome="meadow">
+        <area length={{40}} biome="meadow">
             <chest side="left"/>
         </area>
     </map>
-}
-"#;
-    for seed in 0..3 {
-        let o = run(src, seed).unwrap_or_else(|d| panic!("{d:?}"));
-        let s = o.terrain.shaped();
-        let &(_, k_out) = s.caves.stretches_k.first().expect("an underground stretch");
-        let past = s.route.get(k_out + 6).expect("road beyond");
-        if let Some(way) = walk::way_to(
-            &o.terrain,
-            &o.world,
-            (o.spawn.x, o.spawn.z),
-            (past.0, past.1),
-        ) {
-            let bars: Vec<(i32, i32, i32)> = way
-                .iter()
-                .copied()
-                .filter(|&(x, y, z)| {
-                    (y - 1..=y + 2).any(|yy| {
-                        (-1..=1).any(|dz| {
-                            (-1..=1).any(|dx| {
-                                id_at(&o.world, BlockPos::new(x + dx, yy, z + dz))
-                                    == "minecraft:iron_bars"
+}}
+"#
+        )
+    };
+    let roads = [
+        ("road.width={3} road.thing={<chest/>} road.every={6}", 1),
+        ("road.width={7} road.border=\"stone_bricks\"", 3),
+    ];
+    for (road, paved) in roads {
+        for seed in 0..3 {
+            let o = run(&src(road), seed).unwrap_or_else(|d| panic!("{road}: {d:?}"));
+            let s = o.terrain.shaped();
+            let &(k_in, k_out) = s.caves.stretches_k.first().expect("an underground stretch");
+            // The paving is carved across its whole width, from a few points inside each mouth
+            // (where the stretch's first and last points' neighbours outside take over).
+            for k in k_in + 4..k_out - 3 {
+                let (x, z, _) = s.route[k];
+                let (sx, sz) = cave::grid_step(&s.route, k);
+                for o2 in -paved..=paved {
+                    let (cx, cz) = (x - sz * o2, z + sx * o2);
+                    assert!(
+                        s.caves.cells.get(cx, cz).is_some_and(|c| c.carved()),
+                        "{road}, seed {seed}: the paving is cut at ({cx}, {cz}) (road point {k})"
+                    );
+                }
+            }
+            let past = s.route.get(k_out + 6).expect("road beyond");
+            if let Some(way) = walk::way_to(
+                &o.terrain,
+                &o.world,
+                (o.spawn.x, o.spawn.z),
+                (past.0, past.1),
+            ) {
+                let bars: Vec<(i32, i32, i32)> = way
+                    .iter()
+                    .copied()
+                    .filter(|&(x, y, z)| {
+                        (y - 1..=y + 2).any(|yy| {
+                            (-1..=1).any(|dz| {
+                                (-1..=1).any(|dx| {
+                                    id_at(&o.world, BlockPos::new(x + dx, yy, z + dz))
+                                        == "minecraft:iron_bars"
+                                })
                             })
                         })
                     })
-                })
-                .collect();
-            panic!("seed {seed}: the way on goes round the barred doorway, past {bars:?}");
+                    .collect();
+                panic!(
+                    "{road}, seed {seed}: the way on goes round the barred doorway, past {bars:?}"
+                );
+            }
         }
     }
 }

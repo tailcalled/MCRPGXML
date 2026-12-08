@@ -781,7 +781,11 @@ fn trim(plot: &mut Plot, lines: &mut [Street], spokes: &[usize]) {
 const AHEAD: usize = 3;
 
 /// The last steps to a door: one block wide.
-const PATH: RoadWidth = RoadWidth { bed: 0, paved: 0 };
+const PATH: RoadWidth = RoadWidth {
+    bed: 0,
+    paved: 0,
+    kerb: 0,
+};
 
 /// `walls`, or what is wrong with it.
 fn enclosure(m: &mut Measurer<'_>, inst: &Instance) -> Enclosure {

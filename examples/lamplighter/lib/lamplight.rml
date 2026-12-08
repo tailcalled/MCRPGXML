@@ -715,15 +715,25 @@ component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
                 box.set(px + 1, height - 4, pz, "lantern[hanging=true]");
             }
         }
-        // A dressed doorway at each end, 5 wide and 5 high, framed out to the width and height
-        // the passages beyond can have (7 and 7), so nothing gets past its sides or over it.
-        // While the hall is flooded the sluice grate fills the far one, bars from wall to wall.
-        for x in c - 4..c + 5 {
+        // A dressed doorway at each end, 5 high and at least 5 wide (as wide as the road's paving
+        // and its border), framed out to the width and height the tunnel beyond can have, so
+        // nothing gets past its sides or over it: the tunnel is the paving and border and up to
+        // two blocks more on each side, and up to 7 high; the frame reaches a block further, as
+        // the hall may stand a block off the road's middle. While the hall is flooded the sluice
+        // grate fills the far one, bars from wall to wall.
+        let kerb = road.width / 2 + (if road.border == none { 0 } else { 1 });
+        let door = if kerb > 2 { kerb } else { 2 };
+        let frame = kerb + 3;
+        if frame > c {
+            error("the hall is {w} wide, too narrow for the frame of its doorways: round a road {road.width} wide with {kerb - road.width / 2} block(s) of border, it needs {2 * frame + 1}", at: size);
+        }
+        for x in c - frame..c + frame + 1 {
             for y in 0..8 {
-                let open = x > c - 3 && x < c + 3 && y < 5 && !((x == c - 2 || x == c + 2) && y == 4);
+                let edge = x == c - door || x == c + door;
+                let open = x >= c - door && x <= c + door && y < 5 && !(edge && y == 4);
                 for z in [0, d - 1] {
                     if !open {
-                        box.set(x, y, z, if y == 5 && x > c - 4 && x < c + 4 { palette.trim } else { palette.wall });
+                        box.set(x, y, z, if y == 5 && x > c - frame && x < c + frame { palette.trim } else { palette.wall });
                     } else if flooded && z == d - 1 {
                         box.set(x, y, z, "iron_bars");
                     }

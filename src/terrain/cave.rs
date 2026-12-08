@@ -5,8 +5,8 @@
 //! two mouths. This module plans what is carved there, per column one span of air above a
 //! floor (everything underground is at about the road's level):
 //!
-//! - the **tunnel** along the road: 5 to 7 wide and 4 to 6 high, its sides and corners
-//!   ragged by noise (a vault, not a box);
+//! - the **tunnel** along the road: 5 to 7 wide (more beside wider paving and border) and 4 to
+//!   6 high, its sides and corners ragged by noise (a vault, not a box);
 //! - a **room** for everything standing along it (`SiteIn::room`): its footprint, up to its
 //!   highest block. A building's walls meet the rock; a `cave="worked"` site gets dressed walls
 //!   (`palette.wall`) and vault (`palette.stone`); others hewn rock, a little larger than the
@@ -31,15 +31,12 @@ use super::shape::{NO_WATER, RoadDist};
 /// Solid blocks at least over every carved space (the surface is at least this far above
 /// the highest air).
 pub const COVER: i32 = 4;
-/// The half-width of an ordinary road's tunnel beside the centre line (before noise); a wider
-/// bed's is as much wider.
+/// The half-width of an ordinary road's tunnel beside the centre line (before noise); a road
+/// whose paving and border (its kerb, `RoadWidth::kerb`) is wider gets as much wider a tunnel.
+/// Not its bed: the bed's verge is room for what stands along the road, and nothing does
+/// inside a mountain (v8 carved round the bed, and the lamps' verge made the Lamplighter's
+/// tunnel 9 wide, past the hall's doorway frame).
 const TUNNEL_HALF: i32 = 2;
-/// Where the tunnel meets a dressed room or a building, it is at most this far from the road's
-/// centre line on either side (7 wide), whatever the bed: their own doorways are framed for a
-/// passage that wide, and a wider one would run round the frame.
-pub const DOOR_HALF: i32 = 3;
-/// How far from such a room's footprint the tunnel keeps to [`DOOR_HALF`].
-const DOOR_LEAD: i32 = 2;
 /// How steeply the land falls away from what must cover a carved space (blocks per block).
 const CONE: f32 = 2.2;
 /// Extra height of the cone over the minimum cover (noise takes some of it away).
@@ -247,23 +244,19 @@ pub fn plan<T: Copy>(
         }
     };
 
-    // Whether a column is next to a dressed room or a building (whose own walls frame the
-    // doorways the tunnel comes in by).
-    let framed: Vec<((i32, i32), (i32, i32))> = sites
-        .iter()
-        .filter(|s| s.room.worked.is_some() || s.room.building)
-        .map(|s| (s.min, s.max))
-        .collect();
-    let at_door = |x: i32, z: i32| {
-        framed.iter().any(|&(lo, hi)| {
-            (lo.0 - DOOR_LEAD..=hi.0 + DOOR_LEAD).contains(&x)
-                && (lo.1 - DOOR_LEAD..=hi.1 + DOOR_LEAD).contains(&z)
-        })
+    // How many blocks wider than an ordinary road's the paving and its border are on each side,
+    // and each column's distance from the border's outer edge.
+    let kerb_wider = |k: usize| widths.get(k).map_or(0, |r| r.width.kerb - ROAD_HALF);
+    let from_kerb = |i: usize, k: usize| -> f32 {
+        let beyond_paving = widths
+            .get(k)
+            .map_or(0, |r| (r.width.kerb - r.width.paved).max(0));
+        (main.paved.v[i] - beyond_paving as f32).max(0.0)
     };
 
     // The tunnel along the road: a ragged vault, carved across the road from each point of
-    // the stretch (each column from the point nearest it, at its distance from the road).
-    // Next to a dressed room or a building it is no wider than their doorways ([`DOOR_HALF`]).
+    // the stretch (each column from the point nearest it, at its distance from the road's
+    // paving and border).
     let reach = TUNNEL_HALF + 1;
     for u in unders {
         let (a, b) = (u.k_in.min(n - 1), u.k_out.min(n - 1));
@@ -271,7 +264,7 @@ pub fn plan<T: Copy>(
         let zs = route[a..=b].iter().map(|r| r.1);
         let (x0, x1) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
         let (z0, z1) = (zs.clone().min().unwrap_or(0), zs.max().unwrap_or(0));
-        let most = reach + (a..=b).map(wider).max().unwrap_or(0).max(0);
+        let most = reach + (a..=b).map(kerb_wider).max().unwrap_or(0).max(0);
         for z in z0 - most..=z1 + most {
             for x in x0 - most..=x1 + most {
                 let Some(i) = dr.idx(x, z) else { continue };
@@ -279,7 +272,7 @@ pub fn plan<T: Copy>(
                 if k < a as i32 || k > b as i32 {
                     continue;
                 }
-                let off = dr.v[i].round() as i32;
+                let off = from_kerb(i, k as usize).round() as i32;
                 if off > reach {
                     continue;
                 }
@@ -288,7 +281,7 @@ pub fn plan<T: Copy>(
                 let slab = half.rem_euclid(2) == 1;
                 let (fx, fz) = (x as f32, z as f32);
                 let w = TUNNEL_HALF + i32::from(noise::fbm(k_wall, fx, fz, 6.0, 2) > 0.2);
-                if off > w || (off + wider(k as usize).max(0) > DOOR_HALF && at_door(x, z)) {
+                if off > w {
                     continue;
                 }
                 let r = noise::fbm(k_roof, fx, fz, 5.0, 2);
