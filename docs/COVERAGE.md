@@ -74,7 +74,7 @@ component events() {
 
 **The gallery rebuilt as a tour** (2026-12-04, same command, compiler of that day: 57,170 lines): before 43,798 lines (76.6 %) and
 4,431 functions (79.4 %), after 43,879 (76.8 %) and 4,451 (79.8 %). Lost with it, by chance of where things now stand: a village so tight
-that its entrance street has no clearance (`layout/cluster.rs`), and a barrier sealing a way off the road (`terrain/walk.rs`).
+that its entrance street has no clearance (`layout/village.rs`), and a barrier sealing a way off the road (`terrain/walk.rs`).
 
 (The gallery's rows include `tests/maps/gallery_south.rml`: areas that need a road that doesn't head
 east.)

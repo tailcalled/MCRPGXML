@@ -130,7 +130,10 @@ fn looping_over_markup_in_the_game_or_a_build_is_an_error() {
         )
     };
     for (members, ctx) in [
-        ("on start { for x in children { x.lock(); } }", "a handler"),
+        (
+            "on start { for x in children { x.locked = true; } }",
+            "a handler",
+        ),
         ("for x in children { when x.lit { } }", "a `when` block"),
         (
             "fn build(box: Box) { for x in children { if x is ref lamp { } } }",
@@ -149,7 +152,7 @@ fn looping_over_markup_in_the_game_or_a_build_is_an_error() {
         );
     }
     ok(&comp(
-        "on start { for x in items.children { x.lock(); } }
+        "on start { for x in items.children { x.locked = true; } }
 for x in items.children { when x is ref lamp && x.lit { } }
 fn build(box: Box) { for x in items.children { if x is ref lamp { } } }",
     ));
@@ -238,9 +241,9 @@ component m() {{ <map title=\"m\"><area><lamp id=\"a\"/><row xs={{[<lamp/>, #a]}
         ],
     );
     one(
-        &row("", "fn f() { one.lock(); }"),
+        &row("", "fn f() { one.locked = true; }"),
         &[
-            "`one` may be markup to place (`Prop | ref Prop`), which has no `lock`",
+            "`one` may be markup to place (`Prop | ref Prop`), which has no `locked`",
             "`if one is ref Prop { ... }`",
         ],
     );

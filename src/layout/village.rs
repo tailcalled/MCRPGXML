@@ -1,4 +1,4 @@
-//! The `cluster` layout (`<area layout="cluster">`, the standard `<village>`): its first child
+//! The `village` layout (`<area layout="village">`, the standard `<village>`): its first child
 //! (the square) in the middle, the others gathered round it, a short street from it out of the
 //! village's front (towards the road it sits beside, once its parent turns it), and lanes from every
 //! door.
@@ -48,8 +48,8 @@ const MARGIN: i32 = 2;
 /// Its outline doesn't follow gaps between things that are narrower than about twice this.
 const CLOSE: i32 = 6;
 
-/// The spots a cluster offers: its middle (the square), and its entrance.
-pub const CLUSTER: [Spot; 4] = [
+/// The spots a village offers: its middle (the square), and its entrance.
+pub const VILLAGE: [Spot; 4] = [
     spots::spot("center", false, true, true),
     spots::spot("edge", true, false, true),
     spots::spot("road_entry", true, true, true),
@@ -434,13 +434,13 @@ struct Place {
     score: i32,
 }
 
-/// Lays out a cluster's children.
-pub(super) fn cluster<'t>(
+/// Lays out a village's children.
+pub(super) fn village<'t>(
     m: &mut Measurer<'_>,
     inst: &'t Instance,
     items: Vec<Item<'t>>,
 ) -> Item<'t> {
-    let (items, at_marks) = marks::split(m, inst, items, &CLUSTER, None);
+    let (items, at_marks) = marks::split(m, inst, items, &VILLAGE, None);
     let (gates, rest): (Vec<Item<'t>>, Vec<Item<'t>>) = items.into_iter().partition(|it| {
         matches!(
             m.placement(it, "at").as_deref(),
@@ -448,6 +448,7 @@ pub(super) fn cluster<'t>(
         )
     });
     let enclosure = enclosure(m, inst);
+    // (The stream keeps the layout's old name, `cluster`: renaming it would redraw every village.)
     let rng = m.rng.fork_path(inst.path.segments()).fork("cluster");
     let design = m.road_design(inst);
     let (street_w, lane_w) = (design.width, design.lanes);
@@ -670,9 +671,9 @@ pub(super) fn cluster<'t>(
         m.diags.push(
             Diagnostic::error(
                 inst.span,
-                format!("{misfits} thing(s) don't fit around this cluster's square"),
+                format!("{misfits} thing(s) don't fit around this village's square"),
             )
-            .note("a cluster grows up to 400 blocks across; split it into two areas"),
+            .note("a village grows up to 400 blocks across; split it into two areas"),
         );
     }
 
@@ -734,7 +735,7 @@ pub(super) fn cluster<'t>(
         item: Item::paving(inst, inst.path.child("streets"), paving),
     }];
     all.extend(kids);
-    marks::place(m, inst, &mut all, at_marks, &CLUSTER, Some((w, d)));
+    marks::place(m, inst, &mut all, at_marks, &VILLAGE, Some((w, d)));
     let mut builtin = vec![Point::cell(
         "road_entry",
         entrance_local.0,
@@ -752,7 +753,7 @@ pub(super) fn cluster<'t>(
         );
     }
     let points = spots::points(m, &all, builtin);
-    spots::face(m, inst, &mut all, &CLUSTER, &points, None);
+    spots::face(m, inst, &mut all, &VILLAGE, &points, None);
     let mut item = Item::container(inst, Thing::Container, all);
     item.size.w = item.size.w.max(w);
     item.size.d = item.size.d.max(d);

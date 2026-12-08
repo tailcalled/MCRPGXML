@@ -1005,7 +1005,7 @@ fn has_and_count_read_the_player_or_the_whole_party() {
     for want in [
         "run clear @s *[minecraft:custom_data~{rml:{item:\"gem\"}}] 0",
         "run clear @a *[minecraft:custom_data~{rml:{item:\"gem\"}}] 0",
-        "run clear @a minecraft:emerald[!minecraft:custom_data~{rml:{}}] 0",
+        "run clear @a minecraft:emerald 0",
     ] {
         assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
     }
@@ -1026,6 +1026,96 @@ fn has_and_count_read_the_player_or_the_whole_party() {
     assert_eq!(
         (st(&s, "a"), st(&s, "b"), st(&s, "h")),
         (Some(0), Some(5), Some(0))
+    );
+}
+
+/// Items as the game sees them: a vanilla item counts item components made of it, an item
+/// component counts those built on it, and `x.vanilla` only plain stacks (checks, counts, takes).
+#[test]
+fn items_count_as_what_they_are_built_on() {
+    let c = build(
+        &(map(
+            "state any: int = 0;
+    state jars: int = 0;
+    state plain: int = 0;
+    state took: bool = false;
+    fn go() {
+        any = party.count(honey_bottle); jars = party.count(jar); plain = party.count(honey_bottle.vanilla);
+        took = player.take(jar, 2);
+    }",
+            "",
+        ) + "component jar(name: text = \"Jar\") { <honey_bottle name={name}/> }
+component best() { <jar name=\"Best\"/> }
+component other() { <emerald name=\"Other\"/> }
+"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let lines = all_lines(&c);
+    for want in [
+        "run clear @a minecraft:honey_bottle 0",
+        "run clear @a *[minecraft:custom_data~{rml:{item:\"best\"}}|minecraft:custom_data~{rml:{item:\"jar\"}}] 0",
+        "run clear @a minecraft:honey_bottle[!minecraft:custom_data~{rml:{}}] 0",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+    }
+    let mut s = loaded(&c);
+    for (k, base) in [
+        ("jar", "honey_bottle"),
+        ("best", "honey_bottle"),
+        ("other", "emerald"),
+    ] {
+        s.bases.insert(k.into(), format!("minecraft:{base}"));
+    }
+    s.give(0, "minecraft:honey_bottle", 1);
+    s.give(0, "jar", 2);
+    s.give(0, "best", 4);
+    s.give(0, "other", 8);
+    pull_as(&c, &mut s, Some(0));
+    assert_eq!(
+        (
+            st(&s, "any"),
+            st(&s, "jars"),
+            st(&s, "plain"),
+            st(&s, "took")
+        ),
+        (Some(7), Some(6), Some(1), Some(1))
+    );
+    // The take took two of the jars (a best one counts as a jar), nothing else.
+    let jars = s.count(0, "jar") + s.count(0, "best");
+    assert_eq!(
+        (
+            s.count(0, "minecraft:honey_bottle"),
+            jars,
+            s.count(0, "other")
+        ),
+        (1, 4, 8)
+    );
+}
+
+/// `.vanilla` is a vanilla item's: on an item component it is an error.
+#[test]
+fn vanilla_is_only_a_vanilla_items() {
+    let src = map(
+        "state n: int = 0;
+    fn go() { n = party.count(gem.vanilla); }",
+        "",
+    ) + GEM;
+    let c = crate::check::check_str(&src);
+    let shown = c.program.render_diagnostics();
+    assert!(
+        c.errors() == 1 && shown.contains("`gem` is an item component, which has no `.vanilla`"),
+        "{shown}"
+    );
+    let c = build(&map(
+        "state n: int = 0;
+    fn go() { n = party.count(emerald.vanilla) + party.count(bread.vanilla); party.give(emerald.vanilla); }",
+        "",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    assert!(
+        all_lines(&c)
+            .iter()
+            .any(|l| l.contains("give @a minecraft:emerald"))
     );
 }
 

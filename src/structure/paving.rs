@@ -1,5 +1,5 @@
 //! Roads that layout draws as cells: a village's street and lanes, with its enclosure
-//! (`layout::cluster`), side paths and access roads (`layout::route`, `layout::landform`). Their
+//! (`layout::village`), side paths and access roads (`layout::route`, `layout::landform`). Their
 //! blocks are their design's, drawn with all roads ([`crate::roads`]); here is the enclosure: a
 //! palisade, fence or wall rings the village on the real ground, with a gap where its street leaves.
 
@@ -186,7 +186,7 @@ const AROUND: [Cell; 8] = [
 ];
 
 /// Draws the enclosure; `ground(x, z)` is the ground's stand level at a column, relative to the
-/// cluster's.
+/// village's.
 pub fn draw_ring(p: &Paving, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &Rng) -> Blocks {
     let mut b = Blocks::default();
     let ekey = key.fork("enclosure");

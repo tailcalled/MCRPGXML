@@ -1,5 +1,5 @@
 //! A structure's local frame placed in the world: the one mapping from local positions (a
-//! build's box, a building's plan, a cluster's paving) to world blocks, turned and shifted as
+//! build's box, a building's plan, a village's paving) to world blocks, turned and shifted as
 //! layout placed the structure. Realize draws through it, the terrain and layout read
 //! footprints through it, and runtime `box.set` compiles through its [`Frame::affine`] form.
 

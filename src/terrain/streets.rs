@@ -132,10 +132,10 @@ fn village(
         |_, q| free_bed.contains(&q) && seen.insert(q),
     );
     // (A village that isn't there yet, in a case of a reactive `{% if %}`: what stands in its place stays.)
-    let cluster = &p.inst.path.0;
+    let village = &p.inst.path.0;
     let others: Vec<&&Placed<'_>> = visible
         .iter()
-        .filter(|n| n.thing.is_leaf() && !n.path.0.starts_with(cluster))
+        .filter(|n| n.thing.is_leaf() && !n.path.0.starts_with(village))
         .collect();
     let taken = |(x, z): Cell| {
         others.iter().any(|n| {

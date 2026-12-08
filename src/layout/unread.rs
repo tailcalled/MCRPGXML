@@ -4,7 +4,7 @@
 //! ([`super::Attrs::value`]), and what was written and never read is an error, by the place in
 //! the source: a component placed in an area and in a room may have a `side` for the area.
 //!
-//! An `<area>`'s own `length` counts too (an area that is a cluster has no road to be long).
+//! An `<area>`'s own `length` counts too (an area that is a village has no road to be long).
 
 use std::collections::BTreeSet;
 
@@ -32,7 +32,7 @@ fn readers(name: &str) -> &'static str {
             "`weight` shares out the spare length of an `<area>` with a `length`, and a floor among its rooms"
         }
         _ => {
-            "`length` is the length of an area's road; an area with `layout=\"cluster\"` is as large as what is in it"
+            "`length` is the length of an area's road; an area with `layout=\"village\"` is as large as what is in it"
         }
     }
 }
@@ -117,7 +117,7 @@ component heath() { <area><lantern side=\"left\"/></area> }
                 "nothing reads `side` on this `<post>`",
             ),
             (
-                "<area layout=\"cluster\" length={60}><post/></area>",
+                "<area layout=\"village\" length={60}><post/></area>",
                 "nothing reads `length` on this `<area>`",
             ),
         ] {

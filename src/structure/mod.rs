@@ -12,7 +12,7 @@
 //!   rooms, interior walls, doors, stairs, roof;
 //! - [`shell`]: draws a plan over the real ground (foundations, plinths or stilts, walls,
 //!   frame, windows, floors, stairs, roof, chimney, steps at the doors);
-//! - [`paving`]: a village's streets and its enclosure (`layout::cluster`).
+//! - [`paving`]: a village's streets and its enclosure (`layout::village`).
 //!
 //! All randomness is a [`Rng`] keyed by the element's tree path and the block's position, so
 //! the same source and seed give the same blocks, and editing one building leaves the others.

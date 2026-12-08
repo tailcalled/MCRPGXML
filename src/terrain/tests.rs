@@ -2911,11 +2911,11 @@ fn water_runs_under_every_river_bridge_and_every_stretch_has_a_way_out() {
 
 #[test]
 fn a_village_stands_on_the_ground_building_by_building() {
-    // A cluster (as the standard `<village>` is) is split into its pieces for grounding: each finds
+    // A village layout (as the standard `<village>` is) is split into its pieces for grounding: each finds
     // its own level, so the land under a village isn't levelled into one flat table.
     let src = r#"
 component village(children: [Area | Building | Prop | Entity] = []) {
-    <area layout="cluster">{children}</area>
+    <area layout="village">{children}</area>
 }
 component tmap() {
     <map title="T">

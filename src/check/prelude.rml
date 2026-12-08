@@ -59,8 +59,8 @@ enum Side { left, right, center, across, front, back }
 // the build's whole space (a component passes its `layout` on to that group).
 enum Layout { contents, route, room, stack, grid, scatter, overlay }
 // How an `<area>` lays out what is in it: along its road (`route`), or round a square with
-// streets (`cluster`, as std's `<village>`).
-enum AreaLayout { route, cluster }
+// streets (`village`, as std's `<village>`).
+enum AreaLayout { route, village }
 // A villager's job (`<villager profession="librarian">`).
 enum Profession { none, armorer, butcher, cartographer, cleric, farmer, fisherman, fletcher,
                   leatherworker, librarian, mason, nitwit, shepherd, toolsmith, weaponsmith }
@@ -174,7 +174,7 @@ inherit property palette.path: Block = "dirt_path";
 // `difficulty`: the world's (level.dat) and the server's (server.properties).
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Region | Turn] = []) -> Map;
-// A stretch of the route, with what stands along its road (`layout="cluster"`: round a square,
+// A stretch of the route, with what stands along its road (`layout="village"`: round a square,
 // as std's `<village>`). `underground`: the road runs through a tunnel inside a mountain, and
 // what stands along it gets carved space; `walls`: an enclosure round it.
 // `length`: how many blocks of road it takes (without it, as many as what is in it needs).
@@ -309,7 +309,7 @@ native component shallows(depth: int = 1, size: Size? = none,
 // chance(0.2) %}<trident/>{% endif %}`. Several of a block: write several, or a `{% for %}`.
 // `powered` (a lever) and `open` (doors, trapdoors, fence gates) are the block's own state: how it
 // starts, or a value it follows.
-// `locked`: a container nobody can open until a script unlocks it. (`loot` isn't implemented.)
+// `locked`: a container nobody can open while it holds (a script assigns `x.locked`). (`loot` isn't implemented.)
 native vanilla block(locked: bool = false, loot: text? = none,
                      powered: bool = false, open: bool = false,
                      children: [Item] = []) -> Prop;
@@ -405,6 +405,11 @@ native fn Party.fade_out(over: duration);
 native fn Party.fade_in(over: duration);
 // Every player's spawn point becomes the road beside `at`; players who join later start there.
 native fn Party.checkpoint(at: ref Element);
+// Items as the game sees them: a vanilla item (`honey_bottle`) is every stack of it, item
+// components made of it included; an item component (`lamp_oil`) is its stacks and those of the
+// item components built on it. `x.vanilla` is a vanilla item as the game makes it, without any
+// item component's tag (`honey_bottle.vanilla`: plain honey bottles only).
+native let ItemType.vanilla: ItemType;
 // Whether any player has the item, and how many all players have together.
 native fn Party.has(item: ItemType) -> bool;
 native fn Party.count(item: ItemType) -> int;
@@ -471,9 +476,9 @@ native let Player.room: ref Room?;
 // may assign it. A lever's `powered`; a door's, a trapdoor's or a fence gate's `open`.
 native let Prop.powered: bool;
 native let Prop.open: bool;
-// A container (`<chest locked>`) nobody can open, or open again.
-native fn Prop.lock();
-native fn Prop.unlock();
+// A container's lock (`<chest locked>`): while it holds nobody can open it; a script may assign
+// it (`chest.locked = false;`).
+native let Prop.locked: bool;
 
 // Its doors lock (iron doors in their place) and unlock (the doors as built): a room's doors, a
 // floor's doors out of the floor, a building's outside doors.

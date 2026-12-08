@@ -86,14 +86,14 @@ component rotten_boardwalk() {
 }
 
 component sunken_cache() {
-    <islet size={5x5}>
+    <hill rise={2} size={5x5}>
         <chest loot="marsh_trinkets">
             <lamp_oil count={2}/>
             <cooked_cod count={2}/>
             <emerald/>
         </chest>
         {% for i in 0..2 %}<dead_bush/>{% endfor %}
-    </islet>
+    </hill>
 }
 
 // No `side` param needed: placement attributes like `side` and `at` can be written on any

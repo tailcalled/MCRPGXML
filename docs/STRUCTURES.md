@@ -2,7 +2,7 @@
 
 How maps get real buildings instead of placeholder markers: the native `<building>` element
 and its parts (`<floor>`, `<roof>`, `<wing>`, `<stilts>`), the layouts behind them (`building`,
-`floor`, `room`, `cluster`), the shell generator that draws a building over the real ground,
+`floor`, `room`, `village`), the shell generator that draws a building over the real ground,
 the **attachments** that add exterior details at the shell's marks, the `Box` building helpers,
 and the standard library written on top of them (`std/buildings.rml`, `std/rooms.rml`,
 `std/places.rml`). `docs/LANGUAGE.md` §8 is the design; `docs/LAYOUT.md` has the layout stage as
@@ -14,7 +14,7 @@ std/*.rml (RML)                            native (Rust)
                                     layout/building.rs (building, floor: stairs, wings, marks)
   window_sill, woodshed...     ──►  attachments: builds that ask the shell for its marks
   bedroom, study, nave...      ──►  <room>      layout/room.rs      (room)
-  village                      ──►  <area layout="cluster">  layout/cluster.rs
+  village                      ──►  <area layout="village">  layout/village.rs
   bed, hearth, well, gate...   ──►  fn build(box)  + box.fill/wall/roof/door/sign/footing
                                     structure/  (plan, shell, brush, paving): the blocks
 ```
@@ -399,9 +399,9 @@ Placement attributes on a `contents` group (`at`, `side`, `facing`) are defaults
 its children (LAYOUT.md, question 6): `counter` writes `<group at="behind">{children}</group>`,
 so whoever it holds stands behind it.
 
-### `cluster`: villages (`layout/cluster.rs`)
+### `village`: villages (`layout/village.rs`)
 
-`<area layout="cluster">` (the standard `village`): the first child (the square) in the middle, everything
+`<area layout="village">` (the standard `village`): the first child (the square) in the middle, everything
 else gathered round it in rings, with one short **street** from the gate to the square and **lanes** from the doors.
 
 1. **The street** leaves the middle of the square's front, bends a few blocks aside (less with `road.winding`) and
@@ -436,7 +436,7 @@ steps from a lane to the door, inside the apron, are a path one block wide; the 
 The village's **outline** is everything grown by a margin that wavers, without notches narrower than about 12 blocks;
 where the street leaves it, it is straight, so that a fence meets the gate. `walls="palisade"` (or `fence`,
 `wall`) draws the enclosure on it with a gap as wide as the street, where `at="road_entry"`/`"road_exit"`
-things (the gate) stand. The cluster can turn as a whole: beside a road it faces the road, and from its gate a way is
+things (the gate) stand. The village can turn as a whole: beside a road it faces the road, and from its gate a way is
 laid to it (docs/LAYOUT.md, "Landforms": an access road, also where there is no hill).
 
 How wide street and lanes are, and what they look like: docs/LAYOUT.md, "The road's width" and "Road styles". How high
@@ -604,7 +604,7 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
 - Steps at doors run straight out into the apron; on very steep fronts the last step may stop
   short of the ground (the building then usually stands on stilts).
 - `count` on a vanilla block in a room places one block.
-- The cluster has one square and one street, which ends at it; lanes branch but don't loop, and run along the
+- The village has one square and one street, which ends at it; lanes branch but don't loop, and run along the
   axes (only the street and the ring lanes bend). There is one way in.
 - Round a landform's or a village's plot nothing is known of the ground: a village on a steep slope is laid out like
   one on a plain.
@@ -615,9 +615,9 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
 
 ## Open questions
 
-1. **`walls` on `<area>`**: the enclosure of a cluster is a native `area` attribute
+1. **`walls` on `<area>`**: the enclosure of a village is a native `area` attribute
    (`Enclosure`: `open`, `palisade`, `fence`, `wall`), since only the layout knows the
-   outline. Is an `area` attribute right, or should it be a child (`<palisade/>`) the cluster
+   outline. Is an `area` attribute right, or should it be a child (`<palisade/>`) the village
    lays on its outline?
 2. **Placeholders that are near-misses of names in the prelude** (`hall` vs `hill`): decided
    (user, 2026-12-01) and implemented: an unknown tag within the typo distance of a known

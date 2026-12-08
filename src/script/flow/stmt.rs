@@ -288,10 +288,10 @@ impl<'a> Compiler<'a> {
             // A block's own state (`valve.powered = false;`).
             if let ExprKind::Member(base, m) = &target.kind
                 && let Some(NameRef::Native(full)) = self.ck.table(b.file).names.get(&target.id)
-                && crate::check::fields::is_block_state(full)
+                && crate::check::fields::is_block_field(full)
             {
                 let p = self.elem_of(&b.lx(), base)?;
-                let h = self.moving_score(&p, &m.name, target.span)?;
+                let h = self.block_field_score(&p, &m.name, target.span)?;
                 break 'to To::Cell(h, Num::Bool);
             }
             let ExprKind::Name(n) = &target.kind else {

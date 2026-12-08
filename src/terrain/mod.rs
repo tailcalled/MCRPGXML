@@ -226,7 +226,7 @@ fn has_shell(p: &Placed<'_>, what: &dyn Fn(&Plan) -> bool) -> bool {
 
 /// Whether a placed node is split into its children for grounding (each child finds its own
 /// ground), rather than standing as one rigid piece: areas, landforms, placeholders (their
-/// contents are stand-ins), groups and spread-out layouts (`scatter`, `grid`, `cluster`), and
+/// contents are stand-ins), groups and spread-out layouts (`scatter`, `grid`, `village`), and
 /// component wrappers around one of those.
 pub(crate) fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
     // Paving with things anchored on it (a square): the paving follows the ground and each
@@ -240,7 +240,7 @@ pub(crate) fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
         return true;
     }
     match &p.thing {
-        // A cluster's paving holds its buildings: each stands on its own ground.
+        // A village's paving holds its buildings: each stands on its own ground.
         Thing::Area | Thing::Reserved { .. } | Thing::Paving(_) => true,
         Thing::Container => match &p.inst.kind {
             Kind::Native(n) => {
@@ -250,7 +250,7 @@ pub(crate) fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
                         p.inst.attr("layout").map(|a| &a.value),
                         Some(crate::expand::Value::Text(t)
                             | crate::expand::Value::Enum { variant: t, .. })
-                            if ["scatter", "grid", "cluster"].contains(&t.as_str())
+                            if ["scatter", "grid", "village"].contains(&t.as_str())
                     )
             }
             Kind::Component { .. } | Kind::Switch | Kind::Case { .. } => {

@@ -65,6 +65,44 @@ component custom_items() {
     }
 }
 
+// An item built on another counts as that one. A jar of honey is a honey bottle to the game, and
+// to the map; the beekeeper's best is a jar of honey.
+component honey_jar(name: text = "Jar of Honey") {
+    <honey_bottle name={name} stack={16}>
+        <lore>"From the fen's last hives."</lore>
+    </honey_bottle>
+}
+
+component best_honey() {
+    <honey_jar name="Beekeeper's Best"/>
+}
+
+// Look for: a chest with a plain honey bottle, a jar of honey and the beekeeper's best, and three
+// lights (dark glass until one of you has such a bottle): one for any honey bottle, one for jars (the
+// best is one too), one for plain honey only. Nobody carries honey here at first: all three are dark.
+// Smoke: run execute store result score #honey gallery.var if items block {pos:honey_chest} container.* minecraft:honey_bottle
+// Smoke: run execute store result score #jars gallery.var if items block {pos:honey_chest} container.* *[minecraft:custom_data~{rml:{item:"best_honey"}}|minecraft:custom_data~{rml:{item:"honey_jar"}}]
+// Smoke: run execute store result score #plain gallery.var if items block {pos:honey_chest} container.* minecraft:honey_bottle[!minecraft:custom_data~{rml:{}}]
+// Smoke: expect if score #honey gallery.var matches 3
+// Smoke: expect if score #jars gallery.var matches 2
+// Smoke: expect if score #plain gallery.var matches 1
+// Smoke: expect if block {pos:any_honey} minecraft:tinted_glass
+// Smoke: expect if block {pos:plain_honey} minecraft:tinted_glass
+component what_counts() {
+    <exhibit title="What counts as what" file="items.rml"
+             shows="Items as the game sees them: honey is any honey bottle, the map's own included. A jar counts its finer kinds; `.vanilla` means plain only."
+             todo="Take one bottle at a time from the chest, and see which lights come on.">
+        <chest id="honey_chest">
+            <honey_bottle/>
+            <honey_jar/>
+            <best_honey/>
+        </chest>
+        <labelled text="Any honey bottle">{% if party.has(honey_bottle) %}<sea_lantern/>{% else %}<tinted_glass id="any_honey"/>{% endif %}</labelled>
+        <labelled text="A jar of honey, or a finer one">{% if party.has(honey_jar) %}<sea_lantern/>{% else %}<tinted_glass id="jar_honey"/>{% endif %}</labelled>
+        <labelled text="Plain honey only">{% if party.has(honey_bottle.vanilla) %}<sea_lantern/>{% else %}<tinted_glass id="plain_honey"/>{% endif %}</labelled>
+    </exhibit>
+}
+
 // ===================== Books =====================
 
 component torn_page(n: int, children: text) {

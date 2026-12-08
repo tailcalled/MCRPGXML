@@ -148,6 +148,51 @@ impl Checked {
         &self.tables[file.0 as usize]
     }
 
+    /// The item component `name` and every item component built on it (whose root element is
+    /// it, or one built on it), by name: what counts as a `name` (docs/SCRIPT.md, "Items").
+    pub fn item_family(&self, name: &str) -> Vec<String> {
+        let mut out: Vec<String> = (0..self.env.comps.len())
+            .map(|i| CompId(i as u32))
+            .filter(|&c| {
+                let mut at = Some(c);
+                // A chain of item components is short; the cap guards a cycle.
+                for _ in 0..16 {
+                    match at {
+                        Some(x) if self.env.comp(x).name == name => return true,
+                        Some(x) => at = self.root_component(x),
+                        None => return false,
+                    }
+                }
+                false
+            })
+            .map(|c| self.env.comp(c).name.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The user component that user component `c`'s root element is, if it is one.
+    fn root_component(&self, c: CompId) -> Option<CompId> {
+        let comp = self.env.comp(c);
+        let crate::syntax::ast::Item::Component(ac) = self
+            .program
+            .files
+            .get(comp.file.0 as usize)?
+            .items
+            .get(comp.item?)?
+        else {
+            return None;
+        };
+        let Some(crate::syntax::ast::Node::Element(root)) = &ac.markup else {
+            return None;
+        };
+        match &self.table(comp.file).elements.get(&root.id)?.target {
+            TagTarget::Component(r) => Some(*r),
+            _ => None,
+        }
+    }
+
     /// The members of user component `c` (none for a native or vanilla component).
     pub fn members(&self, c: CompId) -> Option<&[crate::syntax::ast::Member]> {
         let comp = self.env.comp(c);

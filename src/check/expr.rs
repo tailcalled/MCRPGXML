@@ -1046,7 +1046,7 @@ impl<'a> Checker<'a> {
             (_, Some(NameRef::State(..))) => true,
             // A block's own state: `valve.powered = false;`.
             (ExprKind::Member(..), Some(NameRef::Native(n)))
-                if super::fields::is_block_state(n) =>
+                if super::fields::is_block_field(n) =>
             {
                 true
             }
@@ -2726,7 +2726,63 @@ impl<'a> Checker<'a> {
         Some(t)
     }
 
+    /// A member of an item type named by its bare name (`honey_bottle.vanilla`): a vanilla item's
+    /// bare name is a value only where an `ItemType` is expected, so before a member `ItemType`
+    /// has, the name is read as one. `None` when `base` isn't such a name.
+    fn item_type_member(
+        &mut self,
+        sc: &mut Scope,
+        e: &'a Expr,
+        base: &'a Expr,
+        m: &Ident,
+    ) -> Option<Ty> {
+        let ExprKind::Name(id) = &base.kind else {
+            return None;
+        };
+        let n = id.name.as_str();
+        if self
+            .env
+            .native_let(&format!("ItemType.{}", m.name))
+            .is_none()
+            || self.is_own_name(sc, n)
+        {
+            return None;
+        }
+        let component = match self.lookup_decl(sc.file, n, |d| matches!(d, DeclRef::Comp(_))) {
+            Ok(Some(DeclRef::Comp(c))) => Some(c),
+            _ => None,
+        };
+        let item = Ty::Id(RegistryKind::Item);
+        match component {
+            Some(c) if self.is_item_kind(&self.env.comp(c).kind) => {}
+            Some(_) => return None,
+            None if RegistryKind::Item.contains(n) => {}
+            None => return None,
+        }
+        self.pos_next = Pos::Link;
+        let bt = self.synth_rec(sc, base, Some(&item));
+        let t = self.member_of(sc, &bt, m, Some(e.id));
+        // `.vanilla` is a vanilla item without any item component's tag.
+        if m.name == "vanilla"
+            && let Some(c) = component
+        {
+            let name = self.env.comp(c).name.clone();
+            self.error(
+                Diagnostic::error(
+                    m.span,
+                    format!("`{name}` is an item component, which has no `.vanilla`"),
+                )
+                .note("`x.vanilla` is a vanilla item as the game makes it, without any item component's tag (`honey_bottle.vanilla`); an item component's own name counts its stacks and those of the items built on it"),
+            );
+            return Some(Ty::Error);
+        }
+        Some(t)
+    }
+
     fn member_expr(&mut self, sc: &mut Scope, e: &'a Expr, base: &'a Expr, m: &Ident) -> Ty {
+        if let Some(t) = self.item_type_member(sc, e, base, m) {
+            return t;
+        }
         let path = static_path(e);
         let dotted = path.as_ref().is_some_and(|p| self.dotted_property(sc, p));
         if !dotted
@@ -3128,7 +3184,7 @@ impl<'a> Checker<'a> {
                 {
                     t = Ty::List(Box::new(with_refs(&ct, true)));
                 }
-                if super::fields::is_block_state(&full) {
+                if super::fields::is_block_field(&full) {
                     self.has_block_state(bt, m);
                 }
                 self.record(file, node, NameRef::Native(full));

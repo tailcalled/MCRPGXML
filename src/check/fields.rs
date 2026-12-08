@@ -219,9 +219,18 @@ const fn block_state(name: &'static str, native: &'static str) -> Field {
     }
 }
 
-/// Whether the prelude name `native` is a block's own state (`Prop.powered`): scripts may assign it.
-pub fn is_block_state(native: &str) -> bool {
-    by_native(native).is_some_and(|f| f.write == Attr(Sink::Reapply(Reapply::BlockState)))
+/// Whether the prelude name `native` is a field of a block that scripts may assign, as markup
+/// writes it: a block's own state (`valve.powered = false;`) or a container's lock
+/// (`chest.locked = false;`).
+pub fn is_block_field(native: &str) -> bool {
+    by_native(native).is_some_and(|f| {
+        f.owner == Block
+            && f.observe == By(SourceKind::Score)
+            && matches!(
+                f.write,
+                Attr(Sink::Reapply(Reapply::BlockState | Reapply::Lock))
+            )
+    })
 }
 
 /// A field only the runtime keeps, read through `native`.
@@ -284,7 +293,15 @@ pub const FIELDS: &[Field] = &[
     },
     kept(Entity, "room", "Entity.room", Not(Unseen::EntityRoom)),
     // A block: the prelude's `block`.
-    written(Block, "locked", Attr(Sink::Reapply(Reapply::Lock))),
+    // Its lock: markup writes how it starts (or a value it follows), scripts assign it.
+    Field {
+        owner: Block,
+        name: "locked",
+        native: Some("Prop.locked"),
+        write: Attr(Sink::Reapply(Reapply::Lock)),
+        observe: By(SourceKind::Score),
+        start: Start::Written,
+    },
     written(Block, "loot", Attr(Sink::Fixed(Fixed::Block))),
     // A block's own state (`version::moving` says which block has which): a player's hand, a
     // script or the markup changes it.

@@ -221,7 +221,7 @@ impl Initial {
                     if f.observe != Observe::Unreadable
                         && let Some(a) = n.attrs.iter().find(|a| a.name == attr)
                         && (!a.value.is_runtime()
-                            || f.native.is_some_and(crate::check::fields::is_block_state))
+                            || f.native.is_some_and(crate::check::fields::is_block_field))
                     {
                         self.written
                             .insert((n.path.clone(), f.name), a.value.clone());
@@ -276,7 +276,7 @@ impl Initial {
                 let mut p = self.index.target(of)?;
                 // A component that is one block has the block's state (`wheel.open`), unless it has
                 // a state of that name.
-                if crate::check::fields::is_block_state(&format!("Prop.{field_name}"))
+                if crate::check::fields::is_block_field(&format!("Prop.{field_name}"))
                     && !self.states.contains_key(&(p.to_string(), field.clone()))
                 {
                     let mut blocks = self
@@ -294,7 +294,7 @@ impl Initial {
                     let f = crate::check::fields::field(*owner, field_name);
                     // A block's state not written is false; one that follows a value starts as it.
                     if f.and_then(|f| f.native)
-                        .is_some_and(crate::check::fields::is_block_state)
+                        .is_some_and(crate::check::fields::is_block_field)
                     {
                         return match self.written.get(&(p, field_name)) {
                             None => Some(Value::Bool(false)),

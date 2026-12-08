@@ -1,4 +1,4 @@
-//! Villages' streets and lanes (docs/STRUCTURES.md, "`cluster`: villages"; docs/LAYOUT.md, "Road styles"),
+//! Villages' streets and lanes (docs/STRUCTURES.md, "`village`: villages"; docs/LAYOUT.md, "Road styles"),
 //! from the layout to the finished blocks: their beds are kept free, every door can be walked to, they are
 //! level across and climb like roads. Positions come from the layout and the terrain under test.
 
@@ -84,9 +84,9 @@ fn villages(src: &str, seed: u64) -> Vec<Village> {
         if !pv.is_village() {
             continue;
         }
-        let cluster = l.root.find(&p.inst.path).expect("the cluster");
+        let village = l.root.find(&p.inst.path).expect("the village");
         // (The pieces it packed: each is one footprint.)
-        let things = units(cluster, &Default::default())
+        let things = units(village, &Default::default())
             .into_iter()
             .map(|u| {
                 let m = u.max();

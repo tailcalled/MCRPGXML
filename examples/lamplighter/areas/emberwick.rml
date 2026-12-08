@@ -24,7 +24,7 @@ component emberwick() {
         // The village stands on a hill: a landform is a container, and what it holds stands on
         // its top. The road keeps to the land beside it (only a landform the road crosses sets
         // its height); an access road climbs the hill's slope from the road to the village gate.
-        // <village> is a standard component around <area layout="cluster">: it packs its children
+        // <village> is a standard component around <area layout="village">: it packs its children
         // around the first one (the square), biggest first, turns buildings to face it, leads a lane to
         // every door and a short street from the square to the gate. The street has the area's kerb and
         // the map's lamps.
@@ -169,7 +169,7 @@ component mira() {
             asking = false;
             choose {
                 "We're going after him." => {
-                    #oswins_chest.unlock();
+                    #oswins_chest.locked = false;
                     mira: "Then take his lantern. It's in the back. Don't drop it in a bog.";
                     mira: "There's bread in that chest too, and a little coin. Nell at the Last Wick sells more.";
                     #the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");

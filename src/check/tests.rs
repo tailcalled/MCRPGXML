@@ -2244,7 +2244,7 @@ fn layout_is_a_param_of_group_and_area_only() {
         r#"component m() { <map title="M"><area layout="stack"/></map> }"#,
         &[
             "is not a variant of enum `AreaLayout`",
-            "`route`, `cluster`",
+            "`route`, `village`",
         ],
     );
     one_error(
@@ -2277,7 +2277,7 @@ component m() { <map title="M"><area><plot layout="overlay"/></area></map> }"#,
     );
     no_errors(
         r#"component plot(layout: Layout = Layout.room) { <group layout={layout}/> }
-component m() { <map title="M"><area layout="cluster"/><area><group layout="grid"/>
+component m() { <map title="M"><area layout="village"/><area><group layout="grid"/>
     <group layout="room" size={3x2}/><group layout="stack"/><plot layout="overlay"/></area></map> }"#,
     );
 }
@@ -2705,8 +2705,10 @@ fn an_element_value_may_have_an_id_like_a_slot_child() {
     assert!(ids.contains(&"lamp2".to_string()), "{ids:?}");
     // Scripts reach it.
     no_errors(
-        &with_posts(r#"<holder post={<lamppost id="lamp"/>}/>"#)
-            .replace("</map> }", "</map> fn f() { #lamp.lock(); } }"),
+        &with_posts(r#"<holder post={<lamppost id="lamp"/>}/>"#).replace(
+            "</map> }",
+            r#"</map> fn f() { sound(#lamp, "block.bell.use"); } }"#,
+        ),
     );
 }
 

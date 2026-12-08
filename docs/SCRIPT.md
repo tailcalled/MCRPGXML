@@ -1048,13 +1048,13 @@ whether a player is in any room, two players' rooms, a draw at random each time,
 of an element's many entities) have an `Unseen` too, worded the same way.
 
 **Writable but unobservable, and the reverse** (found when the two lists were joined): an
-entity's `name`, data, other settings and equipment, a container's contents, a lock and a sign
+entity's `name`, data, other settings and equipment, a container's contents and a sign
 follow the state but no value can read them (none is readable at all, so nothing is
 inconsistent yet; a read would need a source kind first). Markup writes `max_health`, scripts
 read `health` (the health now, which starts as the written maximum; user, 2026-12-01: no markup
 attribute for the current health, scripts damage and heal). `alive`, `room`, who is inside, and
-inventories are read but never written by markup (the runtime keeps them). A block's `locked`
-is also written by scripts (`lock()`/`unlock()`): last writer wins, as for entities.
+inventories are read but never written by markup (the runtime keeps them). A container's `locked`
+is a field like a door's `open`: scripts read and assign it (`chest.locked = false;`), last writer wins.
 
 **Toward one decision model** (audit item 3, not done): a decision is "one of N outcomes" of a
 read. The table already says, per field, whether a read announces its changes and what it
@@ -1417,15 +1417,18 @@ real click.
 
 `src/script/locks.rs`. `<chest locked>` (any container) is written with a lock no item matches:
 `lock:{predicates:{"minecraft:custom_data":"{rml_lock:1b}"}}` (minecraft-tech.md §15.6: an item
-predicate tested against the main hand; nothing carries that key). `x.lock()` and `x.unlock()`
-(`Prop`) lock and unlock every container at or under `x` at runtime: they set
-`#<container>.lock` and run `<container>.lock`, which writes it (`data modify block ... lock set
-value ...` or `data remove block ... lock`) once the container's chunk is loaded, else marks it
-pending (`#<container>.lpending`) and arms the retry, which writes it when the chunk loads. A
-reactive `locked={...}` (a re-apply place) has `<container>.locked`, watching what it reads,
-which computes the score and writes it; on first load the score starts as the world was built.
-Whichever ran last wins. Oswin's chest in Emberwick opens once Mira says so
-(`#oswins_chest.unlock()`). `loot` is still not implemented (it needs a design: loot the map
+predicate tested against the main hand; nothing carries that key). `locked` is a
+field of the container, as `open` is of a door (user, 2026-12-07): `x.locked` reads it and
+`x.locked = false;` assigns it, where `x` is the container or a component that holds exactly one
+(none, or several, is an error; the checker says which blocks have it). Its state is the score
+`#<container>.lock` (1: locked), which starts as the world was built on the first load. An
+assignment stores it and calls its watchers, among them `<container>.lock`, which writes it
+(`data modify block ... lock set value ...` or `data remove block ... lock`) once the container's
+chunk is loaded, else marks it pending (`#<container>.lpending`) and arms the retry, which writes
+it when the chunk loads. A reactive `locked={...}` (a re-apply place) has `<container>.locked`,
+watching what it reads: when the value changes (`#<container>.lock.want` remembers the last one)
+it assigns the score the same way. Whichever ran last wins. Oswin's chest in Emberwick opens once
+Mira says so (`#oswins_chest.locked = false;`). `loot` is still not implemented (it needs a design: loot the map
 defines, or a vanilla table).
 
 ## Locked doors
@@ -1578,10 +1581,20 @@ given by a script) is an error, no longer a frozen initial value. [SERVER: the r
 equipment (`<oswins_lantern slot="mainhand"/>` in an entity), quest rewards (`crate::items`
 builds the stack once for all of them; when one item component wraps another, the outer name
 wins). Players can't edit `custom_data` in adventure mode, and a renamed item keeps it, so the
-tag is the item's identity. Vanilla items carry no tag: `emerald` in a check means an emerald
-that is *not* an item component's stack (`<emerald name="Coin"/>` placed plainly is still a
-vanilla emerald, but the stacks of `component coin() { <emerald .../> }` are coins, not
-emeralds).
+tag is the item's identity. Vanilla items carry no tag.
+
+**Items as the game sees them** (user, 2026-12-07): a check, a count or a take goes by what the
+item is in the game. `honey_bottle` means every honey bottle, item components' stacks made of one
+included (a lamp oil is a honey bottle to the game: crafting, brewing and vanilla trades take it
+too). An item component means its own stacks and those of every item component built on it
+(`component best_honey() { <honey_jar .../> }` counts as a `honey_jar`): the item component, and
+the components whose root element is it or one built on it (`Checked::item_family`, from the
+definitions). `honey_bottle.vanilla` is the strict match: a honey bottle without any item
+component's tag. `.vanilla` is a member of `ItemType` (`native let ItemType.vanilla: ItemType`);
+before it a vanilla item's bare name is read as an `ItemType`, as where one is expected. It is an
+error on an item component's name ("`lamp_oil` is an item component, which has no `.vanilla`"),
+also when a param of type `ItemType` turns out to be one; given (`give(honey_bottle.vanilla)`),
+it is a plain honey bottle.
 
 **An item keeps its base item's behaviour unless it switches it off** (user, after the first
 play-test, where "Lamp Oil" on a honey bottle could be drunk): a custom sword still cuts, custom
@@ -1622,9 +1635,13 @@ as `{raw:"..."}` (its "filterable" form), which is what `/data` shows.
 | `party.count(x)` | the total over every online player | `clear @a <pred> 0` |
 | `party.has(x)` | any player has one | `party.count(x) >= 1` |
 
-`<pred>` is `*[minecraft:custom_data~{rml:{item:"x"}}]` for an item component (`~` is a
-partial match, so other data on the stack doesn't matter) and
-`minecraft:emerald[!minecraft:custom_data~{rml:{}}]` for a vanilla item. `clear ... 0` only
+`<pred>` (`version::commands::item_predicate`) is `*[minecraft:custom_data~{rml:{item:"x"}}]` for
+an item component (`~` is a partial match, so other data on the stack doesn't matter), with one
+test per component built on it joined by `|` (alternatives:
+`*[minecraft:custom_data~{rml:{item:"best_honey"}}|minecraft:custom_data~{rml:{item:"honey_jar"}}]`);
+`minecraft:honey_bottle` for a vanilla item (any honey bottle); and
+`minecraft:honey_bottle[!minecraft:custom_data~{rml:{}}]` for `honey_bottle.vanilla`.
+[SERVER: the gallery's "What counts as what" counts a chest's stacks with all three.] `clear ... 0` only
 counts; with no player (a function running as the server, or nobody online) it fails and the
 stored count is 0, so `player.has(x)` is false there.
 
@@ -1632,7 +1649,8 @@ stored count is 0, so `player.has(x)` is false there.
 runs `clear @s <pred> n` only if the player has `n`. `party.take(x, n)` counts the party's
 total; if it is at least `n`, the player who caused the event gives first, then every player in
 turn (`execute as @a`), each giving what they can of what is still owed. A helper function
-(`<ns>:rml.take/<c|v>.<item>.<p>`, one per item and size) does one player's part; `clear` takes
+(`<ns>:rml.take/<c|i|v>.<item>.<p>`, one per item and size: `c` an item component and those
+built on it, `i` a vanilla item, `v` a plain one) does one player's part; `clear` takes
 a literal count, so it removes the amount in powers of two (`p`, `p/2`, ... 1). `n` defaults to 1
 and must be known at compile time. Takes can be statements (`party.take(glowcap, 5);`) or
 conditions (`if party.take(glowcap, 5) { ... }`), also on the right of `&&`/`||` or in an `if`
@@ -2350,8 +2368,9 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
   checks selector boxes for players given a position) and not for one beside it;
   `spawn_near` mobs going with their `{% if %}` (one in an unloaded chunk swept once it loads);
   runtime-placed entities standing (`sys/stand` after a reactive summon, a teleport, a birth).
-  `sink_tests::locked_containers_open_with_unlock_and_follow_the_state`: the lock in the chest's
-  NBT, `unlock()`/`lock()` (waiting for an unloaded chunk) and a reactive `locked`.
+  `sink_tests::locked_containers_open_by_assignment_and_follow_the_state`: the lock in the chest's
+  NBT, `x.locked` read and assigned (waiting for an unloaded chunk), a reactive `locked` (one
+  following another chest's), and an assignment that a value written again unchanged doesn't undo.
 - `src/script/box_tests.rs`: `box` at runtime ("`box` at runtime"): a bridge extended by a
   runtime number of blocks at its own marks, four turned kiosks writing exactly the cells and
   turned states realize drew, writes waiting for an unloaded chunk and landing in order once it
@@ -2503,8 +2522,8 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
   # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet
   # are in the bed block, 9/16 up). Last (100+ ticks after the drain): every block of the hall
   # shows the drained look, whole states included: the steps not waterlogged, no water left.
-  # Oswin's chest is built locked; `unlock()`'s function (what Mira's "We're going after him"
-  # runs) removes the lock, and `lock()`'s puts it back.
+  # Oswin's chest is built locked; its lock's writer with the score at 0 (what Mira's "We're going
+  # after him" runs: `#oswins_chest.locked = false;`) removes the lock, and with 1 puts it back.
   # Reactive entities, nested switch state, trades, give, `when` blocks and records
   # (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \

@@ -15,7 +15,7 @@ inherit property palette.gate: Block = "spruce_fence_gate";
 // `walls`: `open`, `palisade`, `fence` or `wall` around it all.
 component village(walls: Enclosure = "open",
                   children: [Area | Building | Prop | Entity] = []) {
-    <area layout="cluster" walls={walls}>{children}</area>
+    <area layout="village" walls={walls}>{children}</area>
 }
 
 // A paved square; what's inside stands on it, at named spots (`at="center"`, `"edge"`...). The

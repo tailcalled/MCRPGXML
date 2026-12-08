@@ -40,6 +40,9 @@ pub struct Sim {
     /// Each player's inventory: stacks of (item key, count); the first stack is in the main
     /// hand. A key is an item component's name or a vanilla id (see [`item_key`]).
     pub inventories: Vec<Vec<(String, i32)>>,
+    /// The vanilla item each item component's key is made of, learned from the item arguments
+    /// and containers its stacks passed through: a predicate naming that item counts them too.
+    pub bases: BTreeMap<String, String>,
     /// Entities: their tags, and whether they still exist (`kill` removes them).
     pub entities: Vec<(BTreeSet<String>, bool)>,
     /// Each entity's type and the data it was summoned with (markers: no data), plus what
@@ -388,6 +391,9 @@ impl Sim {
             .enumerate()
             .map(|(slot, it)| {
                 let data = crate::nbt::Tag::Compound(crate::version::chunk::item_nbt(it)).to_snbt();
+                if let Some(c) = &it.component {
+                    self.bases.insert(c.clone(), it.id.clone());
+                }
                 Stack {
                     slot,
                     key: it.component.clone().unwrap_or_else(|| it.id.clone()),
@@ -583,14 +589,43 @@ impl Sim {
             .sum()
     }
 
+    /// The key of the item an item argument names, learning the vanilla item an item
+    /// component's stack is made of.
+    fn learn(&mut self, item: &str) -> String {
+        let key = item_key(item);
+        let id = item.split('[').next().unwrap_or(item);
+        if key != id {
+            self.bases.insert(key.clone(), id.to_string());
+        }
+        key
+    }
+
+    /// Whether a stack with `key` matches an item predicate.
+    fn matches(&self, pred: &ItemPred, key: &str) -> bool {
+        match pred {
+            ItemPred::Any => true,
+            ItemPred::Keys(ks) => ks.iter().any(|k| k == key),
+            ItemPred::Plain(id) => key == id,
+            ItemPred::Id(id) => key == id || self.bases.get(key) == Some(id),
+        }
+    }
+
     /// `clear` on one player: removes up to `max` matching items (`0`: only counts).
-    fn clear(&mut self, player: usize, key: &str, max: i32) -> i32 {
+    fn clear(&mut self, player: usize, pred: &ItemPred, max: i32) -> i32 {
         if max == 0 {
-            return self.count(player, key);
+            return self.inventories[player]
+                .iter()
+                .filter(|(k, _)| self.matches(pred, k))
+                .map(|(_, n)| n)
+                .sum();
         }
         let mut taken = 0;
-        for (k, n) in self.inventories[player].iter_mut() {
-            if k == key && taken < max {
+        let hit: Vec<bool> = self.inventories[player]
+            .iter()
+            .map(|(k, _)| self.matches(pred, k))
+            .collect();
+        for ((_, n), hit) in self.inventories[player].iter_mut().zip(hit) {
+            if hit && taken < max {
                 let t = (*n).min(max - taken);
                 *n -= t;
                 taken += t;
@@ -1034,12 +1069,13 @@ impl Sim {
                 };
                 let id = field("name");
                 let count: i32 = field("count").parse().unwrap();
+                let key = self.learn(&format!("{id}[{json}]"));
                 let c = self.containers.entry(at).or_default();
                 match (0..CONTAINER_SLOTS).find(|i| !c.iter().any(|s| s.slot == *i)) {
                     Some(slot) => {
                         c.push(Stack {
                             slot,
-                            key: item_key(&format!("{id}[{json}]")),
+                            key,
                             count,
                             src: src_in(&json),
                             data: json.clone(),
@@ -1251,12 +1287,12 @@ impl Sim {
                 _ => panic!("kill @s as {who:?}"),
             },
             ["clear", sel, pred, max] => {
-                let key = item_key(pred);
+                let pred = item_pred(pred);
                 let max: i32 = max.parse().unwrap();
                 let ps = self.players_of(sel, cx);
                 let mut total = 0;
                 for p in ps {
-                    let n = self.clear(p, &key, max);
+                    let n = self.clear(p, &pred, max);
                     if max > 0 && n > 0 {
                         self.inventory_changed(p);
                     }
@@ -1267,7 +1303,7 @@ impl Sim {
             }
             ["give", sel, .., count] => {
                 let item = w[2..w.len() - 1].join(" ");
-                let key = item_key(&item);
+                let key = self.learn(&item);
                 let n: i32 = count.parse().unwrap();
                 let ps = self.players_of(sel, cx);
                 let any = !ps.is_empty();
@@ -1288,7 +1324,7 @@ impl Sim {
             }
             ["item", "replace", "entity", sel, slot, "with", .., count] => {
                 let item = w[6..w.len() - 1].join(" ");
-                let key = item_key(&item);
+                let key = self.learn(&item);
                 let n: i32 = count.parse().unwrap();
                 let i = slot_index(slot).unwrap_or_else(|| panic!("slot {slot}"));
                 let ps = self.players_of(sel, cx);
@@ -1724,14 +1760,14 @@ impl Sim {
                 _ => false,
             },
             "items" => {
-                let key = item_key(args[2]);
+                let pred = item_pred(args[2]);
                 let Some(i) = slot_index(args[1]) else {
                     return false;
                 };
                 self.players_of(args[0], cx).into_iter().any(|p| {
                     self.inventories[p]
                         .get(i)
-                        .is_some_and(|(k, _)| key == "*" || *k == key)
+                        .is_some_and(|(k, _)| self.matches(&pred, k))
                 })
             }
             k => panic!("execute if {k}"),
@@ -1792,6 +1828,31 @@ pub fn item_key(s: &str) -> String {
         };
     }
     s.split('[').next().unwrap().to_string()
+}
+
+/// What an item predicate matches, in the keys of [`item_key`].
+#[derive(Clone, Debug, PartialEq)]
+enum ItemPred {
+    /// `*`: anything.
+    Any,
+    /// Item components' stacks: `*[minecraft:custom_data~{rml:{item:"a"}}|...]`.
+    Keys(Vec<String>),
+    /// A vanilla item without an item component's tag: `id[!minecraft:custom_data~{rml:{}}]`.
+    Plain(String),
+    /// Every stack of a vanilla item, item components' stacks made of it included: `id`.
+    Id(String),
+}
+
+fn item_pred(s: &str) -> ItemPred {
+    if s == "*" {
+        ItemPred::Any
+    } else if s.contains("item:\"") {
+        ItemPred::Keys(s.split('|').map(item_key).collect())
+    } else if s.contains('[') {
+        ItemPred::Plain(item_key(s))
+    } else {
+        ItemPred::Id(s.to_string())
+    }
 }
 
 /// Which stack of the modelled inventory a slot is: the first is in the main hand

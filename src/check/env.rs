@@ -450,6 +450,7 @@ impl Env {
             }
             Ty::Opaque(i) => vec![self.opaque[*i as usize].clone()],
             Ty::Size => vec!["Size".into()],
+            Ty::Id(RegistryKind::Item) => vec!["ItemType".into()],
             _ => Vec::new(),
         }
     }

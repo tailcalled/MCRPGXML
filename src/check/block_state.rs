@@ -1,5 +1,5 @@
-//! Blocks with a state of their own (docs/SCRIPT.md): `powered` and `open` are attributes and members of
-//! the blocks that have them (the table: `crate::version::moving`), an error on any other.
+//! Fields of blocks (docs/SCRIPT.md): `powered` and `open` are attributes and members of the blocks
+//! that have them (the table: `crate::version::moving`), `locked` of containers; an error on any other.
 
 use super::expr::one_element;
 use super::types::{ElementRef, Ty};
@@ -13,6 +13,19 @@ impl Checker<'_> {
     /// `name` is written on, or read of, the vanilla block `id`: an error if it is a block's state
     /// and this block hasn't got it.
     pub(super) fn block_has(&mut self, id: &str, name: &str, at: Span) {
+        // A lock: containers have one.
+        if name == "locked" {
+            let slots = crate::world::BlockState::parse(id)
+                .ok()
+                .and_then(|s| crate::version::chunk::block_entity_slots(s.id()));
+            if slots.is_none_or(|n| n == 0) {
+                self.error(Diagnostic::error(
+                    at,
+                    format!("`<{id}>` has no `locked`: containers (chests, barrels, shulker boxes...) have it"),
+                ));
+            }
+            return;
+        }
         let Some((_, who)) = moving::WHO.iter().find(|(f, _)| *f == name) else {
             return;
         };
@@ -74,7 +87,7 @@ impl Checker<'_> {
     pub(super) fn assigns_block(&self, file: FileId, target: &Expr) -> bool {
         matches!(
             self.tables[file.0 as usize].names.get(&target.id),
-            Some(super::NameRef::Native(n)) if fields::is_block_state(n)
+            Some(super::NameRef::Native(n)) if fields::is_block_field(n)
         )
     }
 }

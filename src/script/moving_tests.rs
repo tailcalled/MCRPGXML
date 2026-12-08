@@ -385,6 +385,22 @@ fn a_block_without_the_state_says_who_has_it() {
             "fn f() { x.powered = 3; }",
             "expected `bool`",
         ),
+        // A lock: containers have one.
+        (
+            "<lever locked/>",
+            "",
+            "`<lever>` has no `locked`: containers (chests, barrels, shulker boxes...) have it",
+        ),
+        (
+            "<knob ref=\"x\"/>",
+            "fn f() { x.locked = false; }",
+            "`<lever>` has no `locked`",
+        ),
+        (
+            "<chest ref=\"x\"/>",
+            "fn f() { x.locked = 1; }",
+            "expected `bool`",
+        ),
     ] {
         let c = check_str(&(map(members, markup) + "component knob() -> Prop { <lever/> }"));
         let shown = c.program.render_diagnostics();

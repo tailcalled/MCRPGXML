@@ -32,7 +32,7 @@ component waters() {
     <exhibit title="Lakes" file="terrain.rml" biome="meadow"
              shows="A lake with an islet, a small deep pool, and a dell that stayed dry."
              todo="Swim out to the barrel.">
-        <lake size={22x16} depth={4} side="left"><islet><barrel/></islet></lake>
+        <lake size={22x16} depth={4} side="left"><hill rise={2}><barrel/></hill></lake>
         <pool side="right"/>
         <lake water={false} size={14x12} side="right"><hay_block/></lake>
     </exhibit>
@@ -90,7 +90,7 @@ component marshland() {
         <exhibit title="A marsh" file="terrain.rml" length={50} biome="swamp" roughness={0.1}
                  shows="A marsh round the road: pools, reeds, dead wood, and a dry line for the road to follow."
                  todo="Look for the lantern on an islet of firm ground.">
-            <islet side="left"><lantern/></islet>
+            <hill rise={2} side="left"><lantern/></hill>
         </exhibit>
     </marsh>
 }
@@ -178,7 +178,7 @@ component marsh_boardwalk() {
                  todo="Take the plank walk to the hut on stilts. Fall in, if you like: you can climb out anywhere."
                  road={<boardwalk worn={0.6} patch="spruce_planks"/>}
                  road.thing={<lamppost/>} road.every={14} road.side="alternate">
-            <islet side="left"><barrel/></islet>
+            <hill rise={2} side="left"><barrel/></hill>
             <area side="right" length={8} road.width={1} road.thing={none}>
                 <stilt_hut height={2}/>
             </area>

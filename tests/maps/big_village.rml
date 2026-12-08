@@ -1,5 +1,5 @@
 // A big village on flat ground with room to spare: about thirty buildings of mixed sizes round one square, to
-// see the shape `layout="cluster"` gives when nothing squeezes it (docs/STRUCTURES.md, "`cluster`").
+// see the shape `layout="village"` gives when nothing squeezes it (docs/STRUCTURES.md, "`village`").
 // `rmlc render tests/maps/big_village.rml --out <dir>`.
 
 import "std/buildings.rml";
