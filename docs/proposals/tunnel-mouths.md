@@ -70,3 +70,14 @@ rock where steep. Decided instead:
 - **Kept from the trial:** the foot line through the portal's plane, no cutting, the road at the land's level, no cones,
   face or wings.
 - **Dropped:** the plateau, the crags on the `cliffs` edge (M.18), and the test exemptions they needed (M.19).
+
+## Second revision (user, 2026-12-08, after walking the revision in the game; "massive progress")
+
+O.1 The foot line is pinned 1-2 blocks in front of the portal's front face, so the portal is set 0-2 blocks into the
+rock (it stood 1 block out, with a roof-shaped ridge over it). O.2 The tunnel's mountain keeps the far mountains' full
+height: no easing down to the coast over the tunnel's stretch (N.7). O.3 The tunnel cuts through the edge's range: the
+edge's mountains continue across the tunnel's stretch, raised where cover needs it, instead of a mountain of its own (at
+the exit the range ended before the mouth, leaving a hill). O.4 The steeper foot near a mouth gets the mountain's full
+detail and rock (it read too smooth). O.5 The facade over an opening shrinks to what the mountain's own slope doesn't
+cover: a few ragged blocks, not a wall (N.5). O.6 The road is level only through the portal and a few blocks before it
+(`MOUTH_LEVEL` was 12 since v4); beyond, the road's relief and the land meet it, and a forecourt follows the ground.

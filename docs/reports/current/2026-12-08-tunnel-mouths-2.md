@@ -65,3 +65,5 @@ These two show only the revision, with the far peak and the Underdelve in one pi
 - **N.11 (merged for the user to judge in the game)** `tm2-exit-ne.png`: the revision is a low grassy hill with a small stone facade round the
   mouth, further from the far mountains than v8 or the trial. Merged anyway so the user can judge it in the game (user, 2026-12-08).
 - **N.12 (fine)** The constants are derived (N.3), the test exemptions are gone, the sea stacks are back to v8 exactly.
+
+**User (2026-12-08):** "massive progress". Observations O.1-O.6, all fixes agreed: recorded in docs/proposals/tunnel-mouths.md, "Second revision".
