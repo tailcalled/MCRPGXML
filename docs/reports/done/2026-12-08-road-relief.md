@@ -62,3 +62,5 @@ Seed sweep (0–19 and 42): all 21 build, before and after. Changes per 100 bloc
   updating it (only y coordinates moved by one block).
 - **D.10 (note)** D.2 keeps the road level through anything its centre line crosses and ±3 points round access roads. A
   general rule, but it means a long row of things on the road (a market street) would flatten it again; fine for now.
+
+**User (2026-12-08):** "the non-flat road look great".
