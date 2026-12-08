@@ -25,6 +25,9 @@ Each event has two halves in the compiler:
   `on use(x: ref Prop) { if x == valve { ... } }`, then a prefix of the event's values.
 - **Nothing catches an event.** Neither bindings nor members stop it; the component boundary does, unless `bubble`.
   (The reference's "that component's `on` members catch it" is reworded to say so.)
+- **Custom events may use a built-in's name** (user, 2026-12-08). There are no declarations, and one component may already emit
+  one name with different values; a built-in `talk` is just one more sender of `talk`. A handler must fit every sender
+  that reaches it, by the prefix rule, as today for custom events.
 - Bindings take a function, not a call (`on:use={pull}`, not `{pull(l)}`), unchanged.
 
 ## Consequences
