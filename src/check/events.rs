@@ -103,6 +103,9 @@ pub(super) struct PendingHandler {
     pub func: FnRef,
     pub element: ElementInfo,
     pub tag: String,
+    /// The components written inside the element: their custom events pass it on their way
+    /// out (LANGUAGE.md, `emit`), so it may bind them too.
+    pub inside: Vec<CompId>,
 }
 
 /// Custom events and the argument types of each place that sends them.
@@ -253,7 +256,9 @@ impl<'a> Checker<'a> {
             for on in &comp.ons {
                 // An element's own event runs only what is bound on the element (user,
                 // 2026-12-07: a member that is never called is an error). `pickup` goes outward.
-                if ELEMENT_EVENTS.contains(&on.event.as_str()) && on.event != "pickup" {
+                // (One a component sends with `emit talk;` arrives like any custom event.)
+                let custom = arr.contains_key(&on.event);
+                if ELEMENT_EVENTS.contains(&on.event.as_str()) && on.event != "pickup" && !custom {
                     self.error(
                         Diagnostic::error(
                             on.span,
@@ -267,7 +272,7 @@ impl<'a> Checker<'a> {
                     );
                     continue;
                 }
-                if is_builtin_event(&on.event) {
+                if is_builtin_event(&on.event) && !custom {
                     let values = self.builtin_tys(&on.event);
                     // The element param: every element the event can come from must fit it
                     // (when none can, the handler never runs; any element type is accepted).
@@ -358,7 +363,7 @@ impl<'a> Checker<'a> {
                 }
             }
             for (b, span) in &comp.bubbles {
-                if ELEMENT_EVENTS.contains(&b.as_str()) && b != "pickup" {
+                if ELEMENT_EVENTS.contains(&b.as_str()) && b != "pickup" && !arr.contains_key(b) {
                     self.error(
                         Diagnostic::error(*span, format!("`bubble {b}` does nothing"))
                             .note(format!("`{b}` happens to one element and runs only what is bound there; only custom events and `pickup` go outward")),
@@ -520,10 +525,15 @@ impl<'a> Checker<'a> {
             TagTarget::Placeholder(_) | TagTarget::Error
         );
         if !lenient {
-            let sent = match h.element.target {
+            let mut sent = match h.element.target {
                 TagTarget::Component(d) => self.sent_out(d, memo, &mut BTreeSet::new()),
                 _ => Events::new(),
             };
+            for d in &h.inside {
+                for (ev, s) in self.sent_out(*d, memo, &mut BTreeSet::new()) {
+                    sent.entry(ev).or_default().extend(s);
+                }
+            }
             let builtin = self.builtin_events_of(&h.element.ty);
             let fires = if is_builtin_event(&h.event) {
                 builtin.contains(&h.event.as_str())

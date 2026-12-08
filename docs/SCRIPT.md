@@ -506,7 +506,7 @@ that happens, e.g. a nested switch whose case isn't shown), `<unit>.blocks` firs
 between variants that look alike sweeps the markers but places no template. The dimensions' `#want`s are set to their initial values
 first on load, so the first `bupdate` sees the initial variant and places nothing. A container, sign or lock in the unit (re-applied, below) goes by the outer switch's own
 `#want`, since `#blocks` then numbers combinations (`Compiler::case_score`). **Cap:** a
-unit is drawn in at most 64 variants (`MAX_UNIT_VARIANTS`); dimensions are taken in tree order
+unit is drawn in at most 64 variants (the limit `unit_variants`, `--limit`); dimensions are taken in tree order
 while the product fits, and the rest change only with the outer switch (a warning: "too many
 combinations"). Tests: `reactive_tests::nested_ifs_and_builds_in_an_if_change_on_their_own`
 (each of the three changing alone, the variant numbers, the templates placed),
@@ -571,7 +571,7 @@ initial ones, and the unit's cells are where that differs from the initial shell
 blocks, its footings, and the joins (fences, panes, stairs) whose shape depends on it. A cell
 is one unit's only: the first attachment (in drawing order) that changes it keeps it (two
 touching reactive attachments: a known limitation, docs/STRUCTURES.md "Attachments"). Up to
-16 looks per attachment (`MAX_BUILD_VARIANTS`; more reads keep their initial value, a warning).
+16 looks per attachment (the limit `build_variants`; more reads keep their initial value, a warning).
 Its `box.pave`s follow only its initial look. A kept read works as in any build: the attachment's `when ... changes` block writes its
 box at runtime (below, "Attachments"). docs/proposals/attachments-vs-builds.md, steps 4-6.
 

@@ -3149,3 +3149,22 @@ component m() {{
         &["`<token>`'s `n`", "the state `lit`"],
     );
 }
+
+#[test]
+fn an_element_around_a_component_may_bind_its_custom_events() {
+    // An `emit` goes out through the markup of whoever placed the component, running every
+    // `on:x` on the way (the runtime's `receivers`), so a native element around it may bind it.
+    let src = |inner: &str| {
+        format!(
+            r#"component valve() -> Prop {{ <lever on:use={{turn}}/> fn turn() {{ emit opened(1); }} }}
+component m() {{
+    <map title="T"><area on:opened={{count}}>{inner}</area></map>
+    state n: int = 0;
+    fn count(k: int) {{ n += k; }}
+}}"#
+        )
+    };
+    no_errors(&src("<valve/>"));
+    no_errors(&src("{% if true %}<group><valve/></group>{% endif %}"));
+    one_error(&src("<lever/>"), &["`<area>` never sends `opened`"]);
+}

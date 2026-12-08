@@ -87,6 +87,42 @@ impl<'a> Checker<'a> {
         out
     }
 
+    /// The components placed in `nodes` as their writer wrote them (children, slots,
+    /// templates; not what those components' own markup places): a custom event one of them
+    /// sends passes every element around it in that markup.
+    fn placed_inside(&self, file: FileId, nodes: &[Node]) -> Vec<CompId> {
+        let mut out = Vec::new();
+        let mut stack: Vec<&Node> = nodes.iter().collect();
+        while let Some(n) = stack.pop() {
+            match n {
+                Node::Element(e) => {
+                    if let Some(info) = self.tables[file.0 as usize].elements.get(&e.id)
+                        && let TagTarget::Component(c) = info.target
+                        && !out.contains(&c)
+                    {
+                        out.push(c);
+                    }
+                    stack.extend(&e.children);
+                }
+                Node::For(f) => stack.extend(&f.body),
+                Node::If(i) => {
+                    for (_, b) in &i.branches {
+                        stack.extend(b);
+                    }
+                    stack.extend(i.else_body.iter().flatten());
+                }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        stack.extend(&b.body);
+                    }
+                }
+                Node::Text(_) | Node::Expr(_) => {}
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Whether component `c`'s `fn build` reads its param `name`: an expression in the build
     /// whose name resolved to that param (a local that shadows it doesn't count; a `let`
     /// computed from it is a read where it is computed). A build with a `when ... changes`
@@ -1760,6 +1796,7 @@ impl<'a> Checker<'a> {
                 func,
                 element: info.clone(),
                 tag: el.name.text(),
+                inside: self.placed_inside(file, &el.children),
             });
             return;
         }

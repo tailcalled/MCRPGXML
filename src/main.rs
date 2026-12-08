@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 struct Cli {
     #[command(subcommand)]
     command: Command,
-    /// Raise a limit whose hitting is an error: `--limit loop=20000` (repeatable).
+    /// Raise a limit whose hitting is an error or a warning: `--limit loop=20000` (repeatable).
     #[arg(long = "limit", value_name = "NAME=N", global = true, long_help = rml::limits::help())]
     limits: Vec<String>,
 }

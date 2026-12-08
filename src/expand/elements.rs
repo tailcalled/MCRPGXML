@@ -27,9 +27,6 @@ use crate::syntax::ast::{self, Expr, Node};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
-/// Most blueprints one markup value may unfold into.
-const MAX_ELEMENTS: usize = 100_000;
-
 /// The instances of a running `build`'s component (its node and everything below it), for
 /// `x.children` through its refs and ids.
 #[derive(Debug, Default)]
@@ -127,7 +124,19 @@ impl<'a> Expander<'a> {
         from_slot: bool,
         out: &mut Vec<Rc<Thunk<'a>>>,
     ) {
-        if out.len() >= MAX_ELEMENTS {
+        // Most blueprints one markup value may unfold into: past it, a warning (once) and the
+        // rest left out.
+        if out.len() >= crate::limits::get(crate::limits::MARKUP_ELEMENTS) {
+            let msg = format!(
+                "this markup unfolds into more than {} elements; the rest are left out",
+                crate::limits::get(crate::limits::MARKUP_ELEMENTS)
+            );
+            if !self.diags.iter().any(|d| d.message == msg) {
+                self.diags.push(
+                    Diagnostic::warning(n.span(), msg)
+                        .note(crate::limits::note(crate::limits::MARKUP_ELEMENTS)),
+                );
+            }
             return;
         }
         match n {

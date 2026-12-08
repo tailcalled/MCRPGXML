@@ -586,6 +586,21 @@ fn give_rejects_an_element_with_params_known_only_at_runtime() {
         ),
         "{shown}"
     );
+    // The build stage still finds it, for what the checker can't see.
+    let errs: Vec<String> = match compile(&checked, 0) {
+        Ok(_) => panic!("the build should fail"),
+        Err(d) => d
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.render(&checked.program.sources))
+            .collect(),
+    };
+    assert!(
+        errs.iter().any(|e| e.contains(
+            "`<emerald>`'s `name` can't change once its stack is made; this value depends on runtime state: state `k` of m"
+        )),
+        "{errs:#?}"
+    );
 }
 
 /// Revision 3 of the quests proposal dropped the `share="one"` lint: with nobody completing the

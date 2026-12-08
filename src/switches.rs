@@ -18,7 +18,7 @@
 //! their variants and diffs them against the initial world ([`crate::swaps`]). Switches inside
 //! an outer one with blocks under them, and reactive builds inside it, are its
 //! **dimensions** ([`Switches::dims`]): the outer unit is drawn in every combination (its case,
-//! then each dimension's value, a mixed-radix number), up to [`MAX_UNIT_VARIANTS`]; past the cap,
+//! then each dimension's value, a mixed-radix number), up to [`crate::limits::UNIT_VARIANTS`]; past the cap,
 //! the dimensions that don't fit change only with the outer switch (a warning).
 //!
 //! Pure: the order is the tree's, positions come from the layout.
@@ -71,11 +71,6 @@ impl ReactiveBuild<'_> {
         self.values.iter().map(Vec::len).product()
     }
 }
-
-/// The most variants one block unit is drawn in (the product of its dimensions' sizes). A
-/// unit with more keeps only the dimensions that fit, in tree order; the others change with the
-/// outermost switch only (a warning).
-pub const MAX_UNIT_VARIANTS: usize = 64;
 
 /// One more way an outermost switch's blocks vary besides its own case: a switch inside it
 /// with blocks under it, or a reactive build inside it.
@@ -149,13 +144,17 @@ impl<'t> Switches<'t> {
         s.visit(&mut cx, &layout.root, &[], true);
         // The dimensions of each outer unit, as many as fit the variant cap; the rest are
         // warned below as before.
+        // The most variants one block unit is drawn in (the product of its dimensions' sizes):
+        // a unit with more keeps only the dimensions that fit, in tree order; the others change
+        // with the outermost switch only (a warning).
+        let max_unit_variants = crate::limits::get(crate::limits::UNIT_VARIANTS);
         let wanted = std::mem::take(&mut cx.dims);
         for (outer, ds) in wanted {
             let mut n = s.list[outer].cases.len() + 1;
             let mut kept = Vec::new();
             for d in ds {
                 let r = s.radix(d);
-                if n * r <= MAX_UNIT_VARIANTS {
+                if n * r <= max_unit_variants {
                     n *= r;
                     kept.push(d);
                 } else {
@@ -186,18 +185,20 @@ impl<'t> Switches<'t> {
             s.diagnostics.push(
                 Diagnostic::warning(
                     sw.span,
-                    format!("too many combinations: blocks in this reactive `{{% if %}}` inside another one don't change on their own (an outer unit is drawn in at most {MAX_UNIT_VARIANTS} variants)"),
+                    format!("too many combinations: blocks in this reactive `{{% if %}}` inside another one don't change on their own (an outer unit is drawn in at most {max_unit_variants} variants)"),
                 )
-                .note("they change with the outermost reactive `{% if %}` only, showing the look the initial state gives them; entities in it still come and go"),
+                .note("they change with the outermost reactive `{% if %}` only, showing the look the initial state gives them; entities in it still come and go")
+                .note(crate::limits::note(crate::limits::UNIT_VARIANTS)),
             );
         }
         for span in cx.nested_builds.into_values() {
             s.diagnostics.push(
                 Diagnostic::warning(
                     span,
-                    format!("too many combinations: a build that reads runtime state inside a reactive `{{% if %}}` doesn't change on its own (an outer unit is drawn in at most {MAX_UNIT_VARIANTS} variants)"),
+                    format!("too many combinations: a build that reads runtime state inside a reactive `{{% if %}}` doesn't change on its own (an outer unit is drawn in at most {max_unit_variants} variants)"),
                 )
-                .note("it changes with the `{% if %}` around it only, built as the initial state has it"),
+                .note("it changes with the `{% if %}` around it only, built as the initial state has it")
+                .note(crate::limits::note(crate::limits::UNIT_VARIANTS)),
             );
         }
         s.anchor();

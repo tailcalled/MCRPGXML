@@ -329,9 +329,9 @@ placed element (`none` if dropped). Not areas, landforms or turns. Details: `rml
 front at -z; layout measures what it drew and turns and places it. `box.set(x, y, z, block, facing: "west")`,
 `box.clear`, `box.fill`, `box.mark("name", x, y, z)` (a spot for `at=`, clicks and `here`). Its markup's children (a
 `<group layout="room">`) stand on what it draws. Limits: 10 000 iterations per loop, 1 000 000 statements, 200 000
-blocks, coordinates within ±256; `rmlc build --limit name=N` raises a limit whose hitting is an error (`--help` lists
-them; nothing else changes). `fn build(box: Box, ground: Ground)` runs once the ground is there (`box.size` is the
-room it got). Attachments (`build(box, shell)`) and road designs (`build(box, roads)`): `rmlc api`, part 2.
+blocks, coordinates within ±256; `rmlc build --limit name=N` raises a limit whose hitting is an error or a warning
+(`--help` lists them; a warning that cuts something off names its limit). `fn build(box: Box, ground: Ground)` runs
+once the ground is there (`box.size` is the room it got). Attachments (`build(box, shell)`) and road designs (`build(box, roads)`): `rmlc api`, part 2.
 
 ## 9. State and reactivity
 
@@ -422,10 +422,12 @@ component cat_spot() {
   it fits), then any prefix of the event's values: `fn hit(boss: ref Entity, by: ref Entity?, amount: real)`.
 - `on name(params) { }` as a member handles an event arriving at this component: custom events from its markup,
   `pickup`, and the broadcasts `start` and `join`. The other built-in events run only what is bound on their element:
-  `on use { }` as a member, or `bubble use;`, is an error.
+  `on use { }` as a member, or `bubble use;`, is an error (unless a component
+  sends a custom event of that name with `emit`).
 - Events are not declared: a component sends what it `emit`s and what it `bubble`s (`rmlc api` lists them). Binding an
   event the element never sends is an error listing what it does send: the built-in events of its kind (the
-  "Sent by" column) and its component's custom events. `start` and `join` can't be bound.
+  "Sent by" column) and the custom events of its component and of components written inside it. `start` and `join`
+  can't be bound.
 - Events **start** their handlers and don't wait for them. A started handler runs at once, up to its first wait, then
   the event goes on.
 

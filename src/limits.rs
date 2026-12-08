@@ -1,11 +1,12 @@
 //! The compiler's limits that a map may raise from the command line (`rmlc build --limit
 //! loop=20000`; user, 2026-12-07).
 //!
-//! Only limits whose hitting is an **error** are here: raising one lets a map that failed
-//! build, and changes nothing in a map that built before (the same sources and seed give the
-//! same world, whatever the limits). Limits that cut something short with a warning, or that
-//! shape what a successful build makes (layout growth, variants kept, mobs per batch), are
-//! not overridable: their output would change.
+//! Here are the limits whose hitting is an error or a warning: raising one lets a map that
+//! failed build, or builds what a warning said was cut off (user, 2026-12-08: changing a
+//! build's output is fine where that build was compiled wrong). A warning that cuts something
+//! off names its limit and the option ([`note`]). The same sources, seed and limits give the
+//! same world. Not
+//! here: the layout's search caps and what the game or a file format fixes.
 //!
 //! The values live in one process-wide table set once by `main` ([`set`]); tests never set
 //! it, so they see the defaults.
@@ -74,6 +75,36 @@ pub const LATE_ROUNDS: Limit = Limit {
     what: "rounds of late placement (what was placed late placing more)",
     default: 12,
 };
+/// Variants one block unit is drawn in (nested reactive `{% if %}`s and builds).
+pub const UNIT_VARIANTS: Limit = Limit {
+    name: "unit_variants",
+    what: "variants one reactive block unit is drawn in (nested `{% if %}`s and builds; past it, a warning and the inner ones change only with the outer)",
+    default: 64,
+};
+/// Combinations of runtime states one build is drawn in.
+pub const BUILD_VARIANTS: Limit = Limit {
+    name: "build_variants",
+    what: "combinations of runtime states one `build` is drawn in (past it, a warning and the rest keep their initial value)",
+    default: 16,
+};
+/// Mobs one spawner or `spawn_near` makes at once before it warns.
+pub const SPAWN_BATCH: Limit = Limit {
+    name: "spawn_batch",
+    what: "mobs a `<spawner>` or `spawn_near` makes at once without a warning",
+    default: 16,
+};
+/// Elements one markup value unfolds into.
+pub const MARKUP_ELEMENTS: Limit = Limit {
+    name: "markup_elements",
+    what: "elements one markup value (`children`, a slot) unfolds into (past it, a warning and the rest are left out)",
+    default: 100_000,
+};
+/// `extends` links followed from one style.
+pub const EXTENDS: Limit = Limit {
+    name: "extends",
+    what: "`extends` links followed from one style (past it, a warning and the rest are left out)",
+    default: 32,
+};
 /// Blocks one reactive swap changes.
 pub const SWAP_BLOCKS: Limit = Limit {
     name: "swap_blocks",
@@ -82,7 +113,7 @@ pub const SWAP_BLOCKS: Limit = Limit {
 };
 
 /// Every overridable limit, in the order `--help` lists them.
-pub const ALL: [Limit; 10] = [
+pub const ALL: [Limit; 15] = [
     LOOP,
     STATEMENTS,
     CALL_DEPTH,
@@ -93,7 +124,22 @@ pub const ALL: [Limit; 10] = [
     LATE_ELEMENTS,
     LATE_ROUNDS,
     SWAP_BLOCKS,
+    UNIT_VARIANTS,
+    BUILD_VARIANTS,
+    SPAWN_BATCH,
+    MARKUP_ELEMENTS,
+    EXTENDS,
 ];
+
+/// The note a diagnostic of limit `l` carries: how to raise it.
+pub fn note(l: Limit) -> String {
+    format!(
+        "the limit is `{}` ({}); raise it with `rmlc build --limit {}=N`",
+        l.name,
+        get(l),
+        l.name
+    )
+}
 
 /// The overrides (by name), set once.
 static SET: OnceLock<Vec<(&'static str, usize)>> = OnceLock::new();
@@ -135,7 +181,7 @@ pub fn set(overrides: Vec<(&'static str, usize)>) {
 /// The lines `--help` shows after `--limit`.
 pub fn help() -> String {
     let mut s = String::from(
-        "Raise a limit whose hitting is an error (repeatable): --limit name=N. Limits:\n",
+        "Raise a limit whose hitting is an error or a warning (repeatable): --limit name=N. Limits:\n",
     );
     for l in ALL {
         s.push_str(&format!(

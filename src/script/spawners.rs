@@ -34,8 +34,6 @@ use crate::version::commands as cmd;
 pub const SPAWNER_TICKS: u32 = 20;
 /// The radius of `trigger="near"` without a `radius`.
 pub const NEAR_RADIUS: i32 = 8;
-/// The most mobs one spawner (or one `spawn_near`) makes at a time.
-pub const MAX_BATCH: usize = 16;
 
 /// The entity templates of an element: its entity descendants, not looking inside entities.
 pub fn templates(n: &Instance) -> Vec<&Instance> {
@@ -214,14 +212,15 @@ impl<'a> Compiler<'a> {
             );
             return None;
         }
-        if slots.len() > MAX_BATCH {
+        let max_batch = crate::limits::get(crate::limits::SPAWN_BATCH);
+        if slots.len() > max_batch {
             self.warn(
                 n.span,
                 format!(
-                    "this `<spawner>` makes {} mobs at once; at most {MAX_BATCH} is the budget",
+                    "this `<spawner>` makes {} mobs at once; at most {max_batch} is the budget",
                     slots.len()
                 ),
-                None,
+                Some(crate::limits::note(crate::limits::SPAWN_BATCH)),
             );
         }
         let sp = names::fn_path(&n.path);
@@ -437,14 +436,15 @@ impl<'a> Compiler<'a> {
                 "`spawn_near` of something without entities",
             ));
         }
-        if jobs.len() > MAX_BATCH {
+        let max_batch = crate::limits::get(crate::limits::SPAWN_BATCH);
+        if jobs.len() > max_batch {
             self.warn(
                 span,
                 format!(
-                    "this makes up to {} mobs at once; at most {MAX_BATCH} is the budget",
+                    "this makes up to {} mobs at once; at most {max_batch} is the budget",
                     jobs.len()
                 ),
-                None,
+                Some(crate::limits::note(crate::limits::SPAWN_BATCH)),
             );
         }
         for (i, (conds, t)) in jobs.into_iter().enumerate() {

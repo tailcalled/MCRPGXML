@@ -33,9 +33,6 @@ use crate::syntax::ast::{self, AttrValue, Item, Member, Node};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 
-/// Most `extends` links followed from one style.
-const MAX_EXTENDS: usize = 32;
-
 /// Names the children of one parent: `name` for the first of a name, `name#n` after.
 #[derive(Default)]
 pub(super) struct Siblings(BTreeMap<String, u32>);
@@ -1241,13 +1238,30 @@ impl<'a> Expander<'a> {
         // The chain, base first.
         let mut chain: Vec<StyleId> = vec![s];
         let mut cur = s;
-        while chain.len() <= MAX_EXTENDS {
+        let max_extends = crate::limits::get(crate::limits::EXTENDS);
+        loop {
             let info = &self.ck.env.styles[cur.0 as usize];
             let Item::Style(decl) = &self.ck.program.files[info.file.0 as usize].items[info.item]
             else {
                 break;
             };
             match self.ck.table(info.file).names.get(&decl.id) {
+                Some(NameRef::Style(b)) if !chain.contains(b) && chain.len() > max_extends => {
+                    // Past the limit: a warning (once per style) and the rest left out.
+                    let info = &self.ck.env.styles[s.0 as usize];
+                    let msg = format!(
+                        "style `{}` extends more than {max_extends} styles in a row; the rest are left out",
+                        info.name
+                    );
+                    if !self.diags.iter().any(|d| d.message == msg) {
+                        let span = info.span;
+                        self.diags.push(
+                            Diagnostic::warning(span, msg)
+                                .note(crate::limits::note(crate::limits::EXTENDS)),
+                        );
+                    }
+                    break;
+                }
                 Some(NameRef::Style(b)) if !chain.contains(b) => {
                     chain.push(*b);
                     cur = *b;

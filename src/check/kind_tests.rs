@@ -376,6 +376,11 @@ fn an_elements_own_event_as_a_member_or_a_bubble_is_an_error() {
         "component m() {\n    <map title=\"m\"><area><lever on:use={f}/></area></map>\n    fn f() { }\n    bubble use;\n}",
         &["`bubble use` does nothing"],
     );
+    // A component that sends `talk` itself (`emit talk;`) reaches the member like any custom
+    // event (the compiled pack calls it from the emit).
+    no_errors(
+        "component inner() -> Prop {\n    <lever on:use={go}/>\n    fn go() { emit talk; }\n}\ncomponent m() {\n    <map title=\"m\"><area><inner/></area></map>\n    on talk { }\n    bubble talk;\n}",
+    );
 }
 
 #[test]

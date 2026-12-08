@@ -299,7 +299,8 @@ where this file and the design disagree, the design wins and this file lists the
   `on:x={f}` must name an event the element sends: the built-in events of its kind (`check::events::builtin_senders`:
   `talk` on entities, places and props; `use` also on items; `enter`/`leave` on places and props; `spawn`, `hurt`,
   `death`, `tick` on entities; `pickup` on what can hold a `<pickup>`; any of them on an unknown or plain `Element`),
-  plus the placed component's outgoing events. Otherwise: "`<zombie>` never sends `pickup`", with the events it does
+  plus the placed component's outgoing events and those of the components written inside the element (an `emit`
+  passes every element around it on its way out). Otherwise: "`<zombie>` never sends `pickup`", with the events it does
   send and why. `start` and `join` go to `on` members only. `f` must take: optionally the firing element (a
   first param it fits, never optional), then any prefix of the event's values, in order (user,
   2026-11-29). Built-in events send values too (`check::events::builtin_values`):
@@ -307,7 +308,8 @@ where this file and the design disagree, the design wins and this file lists the
   member: the player joins, the first time or again); the others none. An `on hurt` member
   takes an element param, then the same values. An `on talk` (`use`, `enter`, `leave`, `spawn`, `hurt`, `death`,
   `tick`) member is an error, as is `bubble` of one: those events run only what is bound on their element (user,
-  2026-12-07: no silent no-ops); `pickup` goes outward like an `emit`. A mismatch says what the event sends
+  2026-12-07: no silent no-ops; checked in a compiled pack: the member's function is made and never called);
+  `pickup` goes outward like an `emit`, and so does a custom `emit talk;`, which such a member may catch. A mismatch says what the event sends
   ("then any of `death`'s values from the start, in order: (by: ref Entity?)"). A member's element
   param must fit **every element the event can come from** (`Checker::builtin_firers`): each
   element of the component's markup with an `on:talk` binding (where the event fires before

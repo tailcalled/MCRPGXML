@@ -12,7 +12,7 @@
 //!
 //! - **true/false and enum state** (read directly: `lit={burning}`, `lit={a && !b}`,
 //!   `look={mood}`, `dark={mood == Mood.grim}`): the build runs once per combination of their
-//!   values (at most [`MAX_BUILD_VARIANTS`] combinations), and [`Builds::extent`] is the union
+//!   values (at most [`crate::limits::BUILD_VARIANTS`] combinations), and [`Builds::extent`] is the union
 //!   of all their bounding boxes, so layout reserves room for every variant. The box kept is
 //!   the initial one; every variant's box is kept too ([`Builds::variants`]), so realize can
 //!   draw each and diff it against the initial world.
@@ -48,10 +48,6 @@ use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
 use crate::syntax::diag::Diagnostic;
 use crate::world::{BlockPos, BlockState, Frame, Turn};
-
-/// The most variants (combinations of the runtime true/false and enum values it reads) one
-/// build is drawn in: 4 true/false reads, or an enum of up to 16 values.
-pub const MAX_BUILD_VARIANTS: usize = 16;
 
 /// Every build's output, by the instance's path.
 #[derive(Debug, Default)]
@@ -477,10 +473,11 @@ fn run_variants(
     diags: &mut Vec<Diagnostic>,
 ) -> (Option<(BoxPos, BoxPos)>, Variants, Vec<Vec<Request>>) {
     // Take reads in order while the combinations fit; the rest keep their initial value.
+    let max_build_variants = crate::limits::get(crate::limits::BUILD_VARIANTS);
     let mut size = 1;
     let mut kept = 0;
     for (_, vs) in &reads {
-        if size * vs.len() > MAX_BUILD_VARIANTS {
+        if size * vs.len() > max_build_variants {
             break;
         }
         size *= vs.len();
@@ -492,11 +489,12 @@ fn run_variants(
             Diagnostic::warning(
                 inst.span,
                 format!(
-                    "this build reads too many runtime states to be drawn in every combination (at most {MAX_BUILD_VARIANTS}); {} keep their initial value",
+                    "this build reads too many runtime states to be drawn in every combination (at most {max_build_variants}); {} keep their initial value",
                     names.join(", ")
                 ),
             )
-            .note("a variant larger than the ones measured may overlap its neighbours"),
+            .note("a variant larger than the ones measured may overlap its neighbours")
+            .note(crate::limits::note(crate::limits::BUILD_VARIANTS)),
         );
         reads.truncate(kept);
     }
