@@ -8,9 +8,11 @@ MAIN="$(dirname "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-
 [[ "$HERE" != "$MAIN" ]] || { echo "run this in the main session's worktree" >&2; exit 1; }
 cd "$HERE"
 ID="$(scripts/source-id.sh "$HERE")" || { echo "uncommitted changes in the compiler's sources" >&2; exit 1; }
+# In a folder of its own, so it never waits for a test run in this worktree.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HERE/target/handover}"
 nice -n 10 cargo build --release --offline --bin rmlc
 mkdir -p "$MAIN/target/ready"
-cp target/release/rmlc "$MAIN/target/ready/rmlc-$ID.new"
+cp "$CARGO_TARGET_DIR/release/rmlc" "$MAIN/target/ready/rmlc-$ID.new"
 mv "$MAIN/target/ready/rmlc-$ID.new" "$MAIN/target/ready/rmlc-$ID"
 git -C "$MAIN" merge --ff-only "$(git rev-parse HEAD)"
 # The programs of earlier versions (a running one keeps its file).
