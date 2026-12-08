@@ -1567,3 +1567,77 @@ to agree with:
 - **Storage as a stack**: `data modify ... list append value {}`, `execute store result storage ... list[-1].a int 1 run ...`,
   `data get ... list[-1].a`, `data remove ... list[-1]` work as they read; `data get` of a list gives its length; a path into an empty list fails.
 - **A macro function** called `with storage` a path that isn't there fails and doesn't run.
+
+## 30. Minecraft 26.4 (2026-12-08) [JAR, SERVER]
+
+rmlc targets 26.4 since 2026-12-08 (26.3 is no longer supported). The wiki's list of changes is in
+`26.4-changes.md`; this section is what was checked against the 26.4 server jar (`server/server.jar`, sha1
+`61082a6d...`, read with `javap` in place) and the 26.4 dedicated server. Everything in sections 1 to 29 that
+this section doesn't mention was checked on 26.3 and is assumed unchanged; the smoke tests and the safety net's
+server run passed on 26.4 with it (below).
+
+Key numbers [JAR `version.json`]: `world_version` **5136**, data pack format **129.0**, resource pack format
+104.0, protocol 778, Java 25 (`java-runtime-epsilon`). A fresh 26.4 world's `level.dat` has
+`Version{Id:5136, Name:"26.4", Series:"main", Snapshot:0b}`, `version:19133`, `version_history:[5136]`, and the
+same fields as 26.3 (section 5) [SERVER].
+
+**Chunk NBT** [JAR `SerializableChunkData`; SERVER: a chunk the server saved after `fillbiome`]:
+- The root status key is **`status`** (lowercase). `Status` is read only from old chunks, through the data
+  fixer.
+- **Biomes are stored per block.** Each section's `biomes{palette, data}` holds 4096 entries, indexed like
+  blocks, `y * 256 + z * 16 + x` (`Strategy.getIndex` with 4 bits per axis). Bit width: `ceil(log2(n))`
+  with **no minimum** (1 to 4 bits linear, 5 to 8 a hash map, above that global ids;
+  `Strategy.createForBiomes`). Entries don't span longs: 1 bit = 64 longs, 2 bits = 128. A section of one
+  biome is written as a palette alone, with no `data`, as before.
+  [SERVER] `fillbiome 0 64 0 2 66 1 minecraft:desert` reported "18 biome entries set" (3x3x2 blocks), and
+  the saved section `Y:4` had palette `[desert, deep_ocean, ocean]` at 2 bits, 128 longs, the first long
+  `0x5555554055555540` (x 0..2 of rows z 0 and 1 are entry 0).
+- A section may also have **`noise_biomes`** (the old 4x4x4 cells, `createForNoiseBiomes`: 2 bits per
+  axis). It is written only for proto-chunks still being generated (`ProtoChunk.getNoiseBiomeChunk`); full
+  chunks saved by the server have none [SERVER]. We don't write it.
+- Natural terrain now saves blended borders per block (the saved ocean sections hold ragged per-block edges),
+  so biome edges are no longer 4-block steps.
+
+**Item components** [JAR `Consumable`]: `consumable.sound` is `optionalFieldOf("sound")` with no default,
+and `emitParticlesAndSounds` plays nothing when it is empty (`LivingEntity.getConsumeSoundOverride` is empty
+for players). So **leaving out `sound` means silence**. `minecraft:intentionally_empty` no longer exists
+(not in the 26.4 `sound_event` registry): a `give` with it is a parse error that fails the **whole function
+file** to load ("Failed to get element minecraft:intentionally_empty from registry minecraft:sound_event",
+seen in the play session's log with a 26.3 build) [SERVER].
+
+**Tooltips wrap** [CLIENT JAR 26.4 `Tooltip`]: with `tooltip_display.split_lines` true (the default), the
+item's name and each lore line are wrapped at **170 GUI pixels** (`Tooltip.MAX_WIDTH`, `Font.split`) at word
+breaks. About 28 to 34 characters of plain text. `split_lines:false` keeps the old one-line behaviour.
+
+**`level.dat` `DataPacks.Disabled`** in a fresh 26.4 world: `minecart_improvements`, `redstone_experiments`,
+`trade_rebalance`, the same as 26.3 [SERVER].
+
+**Game rules and `server.properties`**: every game rule name we write or query (`advance_time`,
+`advance_weather`, `mob_griefing`, `spawn_mobs`, `spawn_phantoms`, `spawn_patrols`, `spawn_wandering_traders`,
+`respawn_radius`, `fire_spread_radius_around_player`, `command_block_output`, `fall_damage`) is in a fresh
+26.4 world's `game_rules.dat` [SERVER]; every `server.properties` key we recommend is read by 26.4's
+`DedicatedServerProperties` [JAR]. Villager types and professions are unchanged [JAR].
+
+**Console commands during start-up** [JAR `DedicatedServer.handleConsoleInputs`, SERVER]: console lines are
+queued and run on the server thread; a line is refused ("Rejecting command '...', server has not started",
+a warning) only if it is handled while there is no level to run it in (`createCommandSourceStack` is null).
+On a fresh world, `say` lines sent right after "Starting minecraft server version" and after "Preparing
+level" were **not** refused: they ran just after "Done". Waiting for "Done" before sending (as
+`scripts/smoke-test.sh` always has) is still the safe order.
+
+**Registries** (`scripts/gen-registries.sh`, `data/26.4/`): additions only, plus two removals: sound
+`intentionally_empty` and particle `item_snowball`. New: blocks (brittle ice, icicle, ice crystal, packed ice
+bricks, snow bricks, calcite and polished calcite sets, chiseled packed ice, chiseled soulshale), the
+`jukebox` block's new `playlist_mode` state, the `freezing` effect and particle, entities `frostbite` and
+`ice_ball`, the `ice_caves` biome (temperature 0.0), music disc "Flurry". The biome JSON still has top-level
+`temperature` and `temperature_modifier`.
+
+**Checked in the game (2026-12-08)** [SERVER]: every `scripts/smoke-test.sh` command in docs/SCRIPT.md (the
+Lamplighter twice, the gallery twice, tiny, and the script, reactive, runtime, place, entity and first-load
+probes) plus the demo world passed on the 26.4 server, with no warning or error in the logs and every function
+loaded; `scripts/net-server.sh` compared 2754 scores with 0 differences; `experiments/client/check.sh` passed
+643 of 643. A world rmlc wrote round-trips: the server re-saved a demo-world chunk with a biome border inside
+its sections (after a `setblock` in it), and its `status` and every section's biome palette and data came out
+bit for bit as we wrote them. The server logs nothing when it data-fixes a chunk, so "no upgrade" rests on that
+round trip and on every stamp (`level.dat`, SavedData files, chunks, entity chunks, structure templates) being
+5136.

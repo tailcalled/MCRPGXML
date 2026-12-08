@@ -548,7 +548,7 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
   ground, steps, cleared interior, a roof over everything, the sign), attachments only where the
   shell left nothing (and footings to the ground, through water to its bed), stilts;
   foundations, stilts and step supports through water to the bed; lintels only where `lintel` asks,
-  of the frame or the dressed stone; every block written is a real 26.3 block with valid states.
+  of the frame or the dressed stone; every block written is a real 26.4 block with valid states.
 - `layout/structure_tests.rs` (with the standard library): rooms inside the walls and apart,
   inner walls between them, every room joined by doors, an entrance on the ground floor,
   stairs to every floor (starting with a step, reaching the floor above); furniture inside its

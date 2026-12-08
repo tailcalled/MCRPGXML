@@ -597,7 +597,7 @@ neighbours give it, none next to two sources on solid ground.
 `frozen_ocean`'s `frozen` modifier freezes in patches regardless). Biome cells holding water get
 a biome at least 0.3 at the water's height (else `ocean` for the sea, `river` otherwise), and
 cells of the playable strip one that never snows at their height (else `plains`). Temperatures
-(26.3): frozen_peaks and jagged_peaks -0.7, snowy_taiga -0.5, snowy_slopes -0.3, grove -0.2,
+(26.3, unchanged in 26.4; 26.4 adds ice_caves 0.0): frozen_peaks and jagged_peaks -0.7, snowy_taiga -0.5, snowy_slopes -0.3, grove -0.2,
 frozen_ocean, frozen_river, ice_spikes and snowy_plains 0.0, snowy_beach 0.05, stony_shore and
 windswept hills 0.2, taiga 0.25, oceans, river and meadow 0.5, forests 0.6 to 0.7, plains, beach
 and swamps 0.8, deserts and savannas 2.0. Test: `no_water_freezes_and_no_snow_where_players_walk`.

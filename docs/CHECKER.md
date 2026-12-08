@@ -582,7 +582,7 @@ Each lists the options seen and what is implemented now (the narrowest reading).
    `<tunnel_mouth>`) the examples still place `<journal_page>` directly; that becomes an error
    once those components exist and say what they take.
 4. **Vanilla items as values.** *Decided (user, 2026-11-29): bare names.* `p.count(emerald)`
-   resolves `emerald` against the 26.3 item list where an `ItemType` is expected, the same as
+   resolves `emerald` against the 26.4 item list where an `ItemType` is expected, the same as
    `player.holds(oswins_lantern)`. String literals are no longer accepted there (one way to write
    it; the error says to drop the quotes). See "String literals and item names".
 5. **Event names as values.** `sim.emitted(shrine, lit)` named an event as a bare word. Options:

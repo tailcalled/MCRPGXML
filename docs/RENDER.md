@@ -95,7 +95,7 @@ renderers whose model only names a misleading particle texture (beds, banners, s
 boxes) are left out of the table, and families are still derived by rules in
 `src/version/looks.rs` for anything the table lacks: `red_bed`/`red_banner` use `red_wool`,
 shulker boxes their concrete, and so on. A test checks that every id in the table is a real
-26.3 block.
+26.4 block.
 
 A block neither the table nor a rule covers is drawn in a stable colour derived from its id and
 reported by `rmlc render` as "not in the colour table". Fix the generator (or add an override there) when that

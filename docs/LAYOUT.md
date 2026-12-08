@@ -604,7 +604,7 @@ west, Minecraft's `CLOCKWISE_90` sense); a thing turned by `t` faces `t.dir("nor
   properties of fences, walls, panes, vines and redstone, jigsaw/crafter `orientation`, rail
   `shape`; stair shapes, door hinges and halves are relative to `facing` and stay), filling in
   the default of a property the source left out (a bare `chest` faces north, so turned half
-  round it becomes `chest[facing=south]`). The property names and values come from the 26.3
+  round it becomes `chest[facing=south]`). The property names and values come from the 26.4
   data generator (`data/26.4/block_states.txt`, `scripts/gen-registries.sh`); a test fails if
   a block has a property with direction values that no rule covers, and every turned value is
   checked against the block's own list. Build blocks and marks move by `Turn::cell` inside the
@@ -791,7 +791,7 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   identity; yaw.
 - `version/block_states.rs`: hand-rotated references (stairs, logs, a bare chest, signs,
   banners, doors, fences, walls, rails, jigsaws, hoppers); four quarter turns are the identity
-  for every turning property of every 26.3 block; every property with direction values has a
+  for every turning property of every 26.4 block; every property with direction values has a
   rule.
 - `layout/turn_tests.rs`: a build beside, across and `facing` the road matches its hand-turned
   blocks, states and marks; loose chests face the road and villagers look at it; four quarter

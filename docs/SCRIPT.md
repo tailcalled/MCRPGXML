@@ -1478,7 +1478,7 @@ of the type pays, as with `take`; a bound item's cost is marked bound like its s
 (name, lore and identity tag), as in chests. Every offer has `maxUses` 2147483647, so it never runs
 out and never needs a restock; it gives no trade experience (the villager never levels up and gains
 no vanilla trades) and its price never changes (`priceMultiplier` 0). A trading villager also gets
-`VillagerData` (its `profession` if it is a 26.3 profession, else `none` with a warning; its type
+`VillagerData` (its `profession` if it is a 26.4 profession, else `none` with a warning; its type
 from the `biome` property when that names a villager type, else `plains`) and `Xp:1`: a villager
 with AI and a job keeps it (`ResetProfession` only resets a novice with 0 xp), and changing jobs
 would throw the offers away [JAR]. A villager without AI never restocks or changes jobs at all
