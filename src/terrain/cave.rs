@@ -14,11 +14,10 @@
 //! - **side passages**: an area inside the underground area (the hall's side chambers) is a
 //!   passage along its own road, joined to what it leads off by a straight passage.
 //!
-//! The land above must cover it all ([`cover`]): the mountain is raised over every carved
-//! column to at least [`COVER`] blocks above its air, rising from the carved space in a steep,
-//! rough cone that blends into the mountains around, and notched for the road outside each
-//! mouth (a cutting that leads to the opening in the cliff). Painting carves the air, dresses
-//! the walls and lays the road on the tunnel's floor (`paint.rs`).
+//! The mountain over it ([`mountain`]) ends in the map's cliff (`cliff.rs`) along its whole
+//! foot line, the mouths holes in that cliff, and its height covers every carved column with
+//! at least [`COVER`] blocks of rock. Painting carves the air, dresses the walls and lays the
+//! road on the tunnel's floor (`paint.rs`).
 
 use crate::expand::Value;
 use crate::layout::{Attrs, Placed, ROAD_HALF, Reach, Thing};
@@ -37,18 +36,10 @@ pub const COVER: i32 = 4;
 /// inside a mountain (v8 carved round the bed, and the lamps' verge made the Lamplighter's
 /// tunnel 9 wide, past the hall's doorway frame).
 const TUNNEL_HALF: i32 = 2;
-/// How steeply the land falls away from what must cover a carved space (blocks per block).
-const CONE: f32 = 2.2;
-/// Extra height of the cone over the minimum cover (noise takes some of it away).
-const CONE_EXTRA: f32 = 4.0;
-/// The cutting before a mouth: its walls rise this steeply beside the road.
-const CUT: f32 = 1.1;
-/// Beside a mouth the cutting's sides stand this much higher (the face the portal is set in).
-const FACE: f32 = 9.0;
 /// The longest side passage joining a side area to what it leads off.
 const MAX_PASSAGE: i32 = 120;
-/// The mountain over an underground stretch starts this far before each mouth, along the
-/// road (`shape`'s mountain target; the road climbs into it in a cutting).
+/// The land off the road this far before and after each mouth (route points) counts as the
+/// mountain's foot: past the playable strip there, the barrier stands (`shape::barriers`).
 pub const MOUNTAIN_LEAD: i32 = 16;
 /// The farthest a building inside a mountain may stand from its road's centre line and still
 /// get a forecourt carved to it (further beside a wider bed).
@@ -499,184 +490,213 @@ pub fn plan<T: Copy>(
     caves
 }
 
-/// Raises the land over everything carved so at least [`COVER`] blocks of rock stay above it:
-/// a cone from every carved column (its air's top plus the cover and a margin) falling away
-/// at [`CONE`] blocks per block, roughened by noise, notched for the road outside the mouths
-/// (a cutting at [`CUT`]), and blended into the land with a smooth maximum. `near` and `dr`
-/// are each column's nearest route point and distance to the road.
-pub fn cover(
-    caves: &Caves,
-    h: &mut Grid<f32>,
-    near: &Grid<i32>,
-    dr: &Grid<f32>,
-    route: &[(i32, i32, i32)],
-    seed: u64,
-) {
-    if caves.stretches_k.is_empty() {
-        return;
-    }
-    const NONE: f32 = -1.0e9;
-    let mut need = h.like(NONE);
-    for (i, c) in caves.cells.v.iter().enumerate() {
-        if c.carved() {
-            need.v[i] = (c.top + COVER) as f32 + CONE_EXTRA;
-        }
-    }
-    // A chamfer sweep: every column gets the highest cone over it.
-    let (w, d) = (need.w as i32, need.d as i32);
-    let diag = CONE * std::f32::consts::SQRT_2;
-    for _ in 0..2 {
-        for z in 0..d {
-            for x in 0..w {
-                let i = (z * w + x) as usize;
-                let mut v = need.v[i];
-                for (dx, dz, c) in [(-1, 0, CONE), (0, -1, CONE), (-1, -1, diag), (1, -1, diag)] {
-                    let (nx, nz) = (x + dx, z + dz);
-                    if nx >= 0 && nx < w && nz >= 0 {
-                        v = v.max(need.v[(nz * w + nx) as usize] - c);
-                    }
-                }
-                need.v[i] = v;
-            }
-        }
-        for z in (0..d).rev() {
-            for x in (0..w).rev() {
-                let i = (z * w + x) as usize;
-                let mut v = need.v[i];
-                for (dx, dz, c) in [(1, 0, CONE), (0, 1, CONE), (1, 1, diag), (-1, 1, diag)] {
-                    let (nx, nz) = (x + dx, z + dz);
-                    if nx >= 0 && nx < w && nz < d {
-                        v = v.max(need.v[(nz * w + nx) as usize] - c);
-                    }
-                }
-                need.v[i] = v;
-            }
-        }
-    }
-    let k_rough = noise::sub(seed, "cave-cover");
-    for i in 0..h.v.len() {
-        let mut n = need.v[i];
-        if n <= NONE / 2.0 {
-            continue;
-        }
-        let carved = caves.cells.v[i].carved();
-        // Outside the mouths the road runs in a cutting.
-        let k = near.v[i];
-        if !carved && k >= 0 {
-            let (_, _, half) = route[k as usize];
-            let k = k as usize;
-            if !caves.under_k(k) {
-                let floor = half.div_euclid(2) as f32;
-                // Near the mouth the cutting's sides close in round the portal, so it is set
-                // into a rock face instead of standing out of a notch.
-                let to_mouth = caves
-                    .stretches_k
-                    .iter()
-                    .map(|&(a, b)| (a as i32 - k as i32).max(k as i32 - b as i32))
-                    .min()
-                    .unwrap_or(i32::MAX) as f32;
-                let face =
-                    FACE * (1.0 - smoothstep(1.0, 8.0, to_mouth)) * smoothstep(4.5, 6.5, dr.v[i]);
-                n = n.min(floor + face + CUT * (dr.v[i] - 2.5).max(0.0));
-            }
-        }
-        let (x, z) = h.xz(i);
-        // Rough, and never flat over what is carved (a level top would show the rooms'
-        // outlines from outside).
-        let rough = noise::eroded(k_rough, x as f32, z as f32, 22.0, 3);
-        let fine = noise::fbm(k_rough ^ 1, x as f32, z as f32, 7.0, 2);
-        n += if carved {
-            CONE_EXTRA * (0.5 * rough + 0.25 * fine).max(-0.9)
-        } else {
-            3.0 * rough + 1.5 * fine
-        };
-        // A smooth maximum (blending over a few blocks where they meet).
-        let a = h.v[i];
-        let k = 4.0;
-        let diff = (a - n).abs();
-        let m = a.max(n)
-            + if diff < k {
-                (k - diff) * (k - diff) / (4.0 * k)
-            } else {
-                0.0
-            };
-        h.v[i] = if n > a - k { m } else { a };
-    }
-    mouth_faces(caves, h, route, dr, seed);
+/// What the mountain over an underground area needs from `shape` besides the carved space.
+pub struct Ground<'a> {
+    /// Each column's distance from the road's bed, and from its paving.
+    pub dr: &'a Grid<f32>,
+    pub paved: &'a Grid<f32>,
+    /// How far along the route each column is (`shape::RouteFrame::along`).
+    pub along: &'a Grid<f32>,
+    /// The road: (x, z, surface in half blocks).
+    pub route: &'a [(i32, i32, i32)],
+    /// The land's own level at each column (the near land with its detail), which the
+    /// mountain and its cliff stand on.
+    pub land: &'a Grid<f32>,
+    /// The map's mountains above the land at a column, `e` blocks behind their foot
+    /// (`shape::mountain`, eased by the sea).
+    pub rise: &'a dyn Fn(usize, f32) -> f32,
+    /// Each column's distance from what layout placed (sites, paths): the cliff's face is
+    /// sheer and bare beside them and beside the road (a portal stands in it).
+    pub placed: &'a Grid<f32>,
 }
 
-/// How high the rock face over a mouth stands above the road (the portal is 7 high).
-const FACE_HEIGHT: f32 = 14.0;
-/// How far either side of a mouth the mountain's slope comes forward (the mouth sits in a
-/// recess pushed back into the mountain's face).
-const WINGS: f32 = 12.0;
+/// The foot line is pinned through the portal's plane where it crosses the road and wanders
+/// freely from this far (blocks from the mouth): fully pinned within the first, free past the
+/// second, blending over the stretch between.
+const PIN: (f32, f32) = (8.0, 56.0);
+/// The cliff's height above the land away from the mouths: from `CLIFF_LOW`, up to
+/// `CLIFF_SPAN` more by noise.
+const CLIFF_LOW: f32 = 6.0;
+const CLIFF_SPAN: f32 = 10.0;
+/// How far the face and its talus may stand out in front of the foot line.
+const FRONT: f32 = 24.0;
+/// The most the foot line wanders from the mouths' planes (spurs and bays).
+const WANDER: f32 = 28.0;
+/// How sheer the face is held at a mouth (`cliff::height`'s `sheer`: 0.3 makes the gentlest
+/// face drop 4.5 blocks per block), easing to free with the foot line's pin.
+const MOUTH_STEEP: f32 = 0.3;
+/// How far the face's line wanders either way at small scale (its plan is ragged).
+const RAGGED: f32 = 2.0;
+/// Away from the mouths, carved space keeps this far behind the foot line (so a bay of the
+/// cliff never opens a side chamber).
+const BEHIND: f32 = 6.0;
+/// The mountain fades into the scenery this far from the road.
+const FADE: (f32, f32) = (60.0, 110.0);
 
-/// The mountain wraps round and over each mouth (play-test of v4: the portals stood next to
-/// the mountain, not in it): a rock face over the portal, `FACE_HEIGHT` above the road and
-/// climbing on behind it, and wings either side coming forward by up to `WINGS` blocks, so the
-/// portal is set at the back of a recess in the mountain's face; the forecourt in front (5
-/// either side of the road) stays open. It fades out 16 to 32 blocks to the sides into the
-/// mountain around, whatever that is (by the sea, mountains ease down; their mouths don't).
-fn mouth_faces(
+/// A tunnel mouth, as the mountain's foot sees it.
+struct Mouth {
+    /// Where the portal's plane is along the route (between the last route point outside and
+    /// the first inside), and which way is into the mountain (+1: along the route).
+    plane: f32,
+    dir: f32,
+    /// The first route point inside, and the way into the mountain there (the road's
+    /// direction, snapped to the grid, as the portal is built square to it).
+    x: i32,
+    z: i32,
+    into: (i32, i32),
+}
+
+/// The mountain over each underground stretch, ending in the map's cliff (`cliff::height`)
+/// along its whole foot line (docs/proposals/tunnel-mouths.md): the same mountains as beyond
+/// a cliffs edge (`ground.rise`, the foothills and the rise, without their crags: this cliff
+/// takes their place) standing on a cliff 6 to 16 high by noise, its foot line
+/// across the land at each mouth. Layout fixed the mouths; the cliff follows them: its foot
+/// line's wander is pinned to zero through each portal's plane where it crosses the road,
+/// blending to free over [`PIN`]; beside the road and what layout placed (the portal and its
+/// forecourt) its face is sheer and bare, elsewhere ragged. **Cover** over every carved
+/// column is a condition on the mountain's height: where its own height falls short over
+/// carved space, the opening at a mouth included, the mountain is lifted there in a broad
+/// swell (a square of 33 blocks' largest shortfall, averaged over 17: never less than the
+/// shortfall over carved space), so the cliff over a mouth stands at least the opening plus
+/// [`COVER`] high and eases back to its own height either side. Columns on its face
+/// and rim get their distance out in `cliffs` (for its lip and rubble, `shape`).
+pub fn mountain(
     caves: &Caves,
     h: &mut Grid<f32>,
-    route: &[(i32, i32, i32)],
-    dr: &Grid<f32>,
+    g: &Ground<'_>,
+    cliffs: &mut Grid<f32>,
     seed: u64,
 ) {
-    if route.is_empty() {
+    if caves.stretches_k.is_empty() || g.route.is_empty() {
         return;
     }
-    let k = noise::sub(seed, "cave-face");
-    let last = route.len() - 1;
-    for &(ka, kb) in &caves.stretches_k {
-        let (ka, kb) = (ka.min(last), kb.min(last));
-        // Each mouth in the road's frame there (snapped to the grid: the road may run any
-        // way): `dx` into the mountain, `l` across.
-        for (km, dir) in [(ka, 1), (kb, -1)] {
-            let (xm, zm, half) = route[km];
-            let floor = half.div_euclid(2) as f32;
-            let (sx, sz) = grid_step(route, km);
-            let (ix, iz) = (sx * dir, sz * dir);
-            let (px, pz) = (-iz, ix);
-            for l in -36..=36 {
-                // (Behind it only as far as the stretch goes: not out past the other mouth.)
-                for dx in -(WINGS as i32) - 3..=40.min((kb - ka) as i32) {
-                    let (x, z) = (xm + ix * dx + px * l, zm + iz * dx + pz * l);
-                    let Some(i) = h.idx(x, z) else { continue };
-                    let (fx, fz) = (x as f32, z as f32);
-                    // Across from the road (which may wind away from the mouth's line).
-                    let lateral = dr.v[i];
-                    let n = noise::fbm(k, fx, fz, 9.0, 2);
-                    // The face line, in blocks behind the portal's plane: the wings come
-                    // forward, ragged.
-                    let wing = smoothstep(5.0, 11.0, lateral);
-                    let face = -(WINGS + 2.0 * n) * wing;
-                    let s = dx as f32 - face;
-                    if s < -1.0 {
-                        continue;
-                    }
-                    let rough = 2.5 * noise::fbm(k ^ 1, fx, fz, 5.0, 2);
-                    // Sheer only round the portal; to the sides the wings are the mountain's
-                    // own slope coming forward, rising a block or so per block (v5's wings
-                    // were sheer from their front: a cliff standing out from the mountain).
-                    let sheer =
-                        (FACE_HEIGHT + rough) * smoothstep(-1.0, 1.5, s) + 0.8 * s.clamp(0.0, 16.0);
-                    let slope = (1.1 + 0.3 * n + 0.2 * rough) * s.max(0.0);
-                    let rise = lerp(sheer, slope.min(sheer), wing);
-                    let fade = 1.0 - smoothstep(16.0, 32.0, lateral + 5.0 * n);
-                    // Fading toward the land as it is, not toward the road's level (v6 eased
-                    // to `floor`: everything lower within 36 blocks of a mouth was raised to
-                    // the road's level, a flat shelf over the low shore south of the exit).
-                    if fade <= 0.0 {
-                        continue;
-                    }
-                    let t = lerp(h.v[i], floor + rise, fade);
-                    h.v[i] = h.v[i].max(t);
+    let last = g.route.len() - 1;
+    let key = noise::sub(seed, "mountain-foot");
+    let mouth = |k: usize, dir: f32| -> Mouth {
+        let k = k.min(last);
+        let (x, z, _) = g.route[k];
+        let (sx, sz) = grid_step(g.route, k);
+        let d = dir as i32;
+        Mouth {
+            plane: k as f32 - 0.5 * dir,
+            dir,
+            x,
+            z,
+            into: (sx * d, sz * d),
+        }
+    };
+    let mouths: Vec<(Mouth, Mouth)> = caves
+        .stretches_k
+        .iter()
+        .map(|&(a, b)| (mouth(a, 1.0), mouth(b, -1.0)))
+        .collect();
+    let carved = Grid {
+        x0: h.x0,
+        z0: h.z0,
+        w: h.w,
+        d: h.d,
+        v: caves.cells.v.iter().map(Cell::carved).collect(),
+    };
+    let to_carved = super::grid::distance(&carved);
+    // Where a column is against the mountain's foot: how far behind its line (`e`, blocks;
+    // negative in front), and how sheer and bare its face is there (1 beside the road and
+    // what layout placed).
+    let foot = |i: usize| -> Option<(f32, f32)> {
+        let a = g.along.v[i];
+        let (into, m) = mouths
+            .iter()
+            .map(|(m_in, m_out)| {
+                let into_in = (a - m_in.plane) * m_in.dir;
+                let into_out = (a - m_out.plane) * m_out.dir;
+                if into_in <= into_out {
+                    (into_in, m_in)
+                } else {
+                    (into_out, m_out)
                 }
+            })
+            .max_by(|p, q| p.0.total_cmp(&q.0))?;
+        if into < -(FRONT + WANDER) {
+            return None;
+        }
+        let (x, z) = g.land.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        let d = ((x - m.x) as f32).hypot((z - m.z) as f32);
+        let pin = smoothstep(PIN.0, PIN.1, d);
+        // Near the mouth, behind the portal's own plane (square to the road there, though the
+        // road may bend away from it outside), easing into the route's frame further off.
+        let plane = ((x - m.x) * m.into.0 + (z - m.z) * m.into.1) as f32 + 0.5;
+        let into = lerp(plane, into, pin);
+        // Spurs and bays, larger far from the road (v4's foot ran straight across the land).
+        let spurs = 4.0 + 18.0 * smoothstep(8.0, 45.0, g.dr.v[i]);
+        // (Two octaves: a third drew thin tongues of rock, a talus without a face.)
+        let wander = (6.0 * noise::fbm(key ^ 9, fx, fz, 40.0, 2)
+            + spurs * noise::fbm(key ^ 11, fx, fz, 28.0, 2))
+        .clamp(-WANDER, WANDER);
+        // Beside the road and what layout placed the face is sheer and bare, and its plan
+        // follows the line; elsewhere its plan is ragged.
+        let clear = g.placed.v[i].min(g.paved.v[i] - super::shape::ROAD_HALF);
+        let bare = 1.0 - smoothstep(0.5, 3.0, clear);
+        let ragged = RAGGED * noise::fbm(key ^ 15, fx, fz, 6.0, 2) * (1.0 - bare);
+        let e = into + pin * wander + ragged;
+        // Carved space keeps behind the line (a smooth maximum: no crease where it bends),
+        // as far as the line is free to wander.
+        let keep = smooth_max(e, BEHIND - to_carved.v[i], 3.0);
+        // Its steepness is held up near the mouth too, at least 4.5 blocks per block (a face
+        // sloping out 8 blocks either side of the portal would stand over the approach, the
+        // portal in a recess again), free with the line.
+        Some((lerp(e, keep, pin), bare.max(MOUTH_STEEP * (1.0 - pin))))
+    };
+    // The mountain's own height (its cliff's rim and what rises behind it), before the
+    // mouths hold it up.
+    let own = |i: usize, e: f32| -> f32 {
+        let (x, z) = g.land.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        let n = noise::fbm(key ^ 3, fx, fz, 60.0, 2) * 0.5 + 0.5;
+        // Broken ground on top (knolls and hollows), not a table.
+        let rugged = 2.5 * noise::eroded(key ^ 5, fx, fz, 18.0, 3)
+            + 1.2 * noise::fbm(key ^ 6, fx, fz, 6.0, 2);
+        g.land.v[i] + CLIFF_LOW + CLIFF_SPAN * n + rugged + (g.rise)(i, e.max(0.0))
+            - super::cliff::crumble(key, x, z, -e)
+    };
+    // Cover: the shortfall of the mountain's own height over carved space, spread into a
+    // broad swell.
+    let mut short = h.like(0.0f32);
+    for (i, c) in caves.cells.v.iter().enumerate() {
+        if let (true, Some((e, _))) = (c.carved(), foot(i)) {
+            short.v[i] = ((c.top + COVER + 1) as f32 - own(i, e)).max(0.0);
+        }
+    }
+    let lift = super::grid::blur(&super::grid::max_filter(&short, 16), 8);
+    for i in 0..h.v.len() {
+        let Some((e, sheer)) = foot(i) else { continue };
+        let s = -e;
+        if s > FRONT {
+            continue;
+        }
+        let top = own(i, e) + lift.v[i];
+        let (x, z) = h.xz(i);
+        let base = h.v[i];
+        let t = super::cliff::height(key, top, base, s, x, z, sheer);
+        let fade = 1.0 - smoothstep(FADE.0, FADE.1, g.dr.v[i]);
+        if t > base && fade > 0.0 {
+            h.v[i] = lerp(base, t, fade);
+            // (Not where it is sheer and bare.)
+            if s > -1.5 && sheer < 0.5 && top - base > 2.0 {
+                cliffs.v[i] = cliffs.v[i].min(s);
             }
         }
     }
+}
+
+/// A smooth maximum of `a` and `b`, blending over `k`.
+fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    let diff = (a - b).abs();
+    a.max(b)
+        + if diff < k {
+            (k - diff) * (k - diff) / (4.0 * k)
+        } else {
+            0.0
+        }
 }
 
 /// Makes sure every carved column has [`COVER`] blocks over its air (after rounding).

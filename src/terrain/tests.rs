@@ -431,7 +431,46 @@ fn nobody_walks_out_past_the_barrier() {
 fn the_lamplighter_map_has_no_way_out_and_still_water() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
-    let o = run_checked(&crate::check::check_path(&path), 0).unwrap();
+    lamplighter_holds(&crate::check::check_path(&path), 0);
+}
+
+/// The Lamplighter's checks over many seeds (terrain changes are swept before merging):
+/// `RML_SEEDS=0-19,42 cargo test --lib lamplighter_seed_sweep -- --ignored --nocapture`
+/// (default 0 to 19 and 42).
+#[test]
+#[ignore]
+fn lamplighter_seed_sweep() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
+    let checked = crate::check::check_path(&path);
+    let spec = std::env::var("RML_SEEDS").unwrap_or_else(|_| "0-19,42".into());
+    let mut failed = Vec::new();
+    for part in spec.split(',') {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (u64, u64) = (a.trim().parse().unwrap(), b.trim().parse().unwrap());
+        for seed in a..=b {
+            match std::panic::catch_unwind(|| lamplighter_holds(&checked, seed)) {
+                Ok(()) => eprintln!("seed {seed}: holds"),
+                Err(e) => {
+                    let why = e
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    eprintln!("seed {seed}: FAILS: {}", why.replace('\n', " "));
+                    failed.push(seed);
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "the Lamplighter fails at seeds {failed:?}"
+    );
+}
+
+fn lamplighter_holds(checked: &crate::check::Checked, seed: u64) {
+    let o = run_checked(checked, seed).unwrap();
     o.terrain.water_is_stable().unwrap();
     water_is_a_fixed_point(&o);
     nothing_freezes(&o);
@@ -446,7 +485,6 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     no_walls(&o);
     logs_inside_crowns(&o);
     hills_stand_out(&o, 8);
-    no_flats_at_mouths(&o);
     the_road_keeps_to_the_land_beside_hills(&o);
     skirts_are_kept_clear(&o);
     the_access_road_climbs_to_the_gate(&o);
@@ -684,13 +722,15 @@ fn no_walls(o: &Out) {
                 }
             }
             // One or two wide, two above both sides (not on the rough mountain over an
-            // underground stretch, nor on a sea stack's ledged faces).
+            // underground stretch, nor on a cliff's ledged face: a sea stack's, a crag's, the
+            // foot of the mountain over an underground stretch; the map's one cliff, v9).
             let stack = o.forms.iter().any(|(p, lo, hi)| {
                 p.ends_with("/sea_stack")
                     && (lo.0 - 12..=hi.0 + 12).contains(&x)
                     && (lo.1 - 12..=hi.1 + 12).contains(&z)
             });
-            if s.mountain.get(x, z) == Some(true) || stack {
+            let cliff = s.cliffs.get(x, z).is_some_and(|c| c != f32::MAX);
+            if s.mountain.get(x, z) == Some(true) || stack || cliff {
                 continue;
             }
             for (dx, dz) in [(1, 0), (0, 1)] {
@@ -727,7 +767,8 @@ fn no_walls(o: &Out) {
 /// step much steeper than the land either side of it) (play-test of v4: across the road either side of Emberwick, steps of 1 to 3 blocks of
 /// bare rock where the land's level came from the nearest road point, which jumps from one
 /// bend of a winding road to another far from it). Counted per line across x and along z;
-/// the mountains over underground stretches (their mouths' cliffs) and the world's raised rim
+/// the mountains over underground stretches and cliffs' ledged faces (the map's one cliff:
+/// they are meant to step, v9) and the world's raised rim
 /// aside.
 fn no_seams(o: &Out) {
     let s = o.terrain.shaped();
@@ -747,7 +788,9 @@ fn no_seams(o: &Out) {
         step >= 2 && 2 * step - (a - o).abs() - (c - b).abs() >= 3
     };
     let mut worst = (0, String::new());
-    let mountain = |x: i32, z: i32| s.mountain.get(x, z) == Some(true);
+    let mountain = |x: i32, z: i32| {
+        s.mountain.get(x, z) == Some(true) || s.cliffs.get(x, z).is_some_and(|c| c != f32::MAX)
+    };
     for x in x0..x1 {
         let n = (z0 + 1..z1)
             .filter(|&z| {
@@ -1280,9 +1323,6 @@ fn underground_holds(o: &Out) {
     mouths_in_rock(o);
 }
 
-/// Each mouth is set in the mountain (play-test of v4: the portals stood next to it): over
-/// the portal the rock stands at least 12 above the road, and either side of the forecourt
-/// it comes forward round the mouth, at least 6 above the road 3 blocks out from the face.
 /// Terrain v7: a hill beside the road sets no level for it (v6 ran the road at Emberwick's
 /// hilltop beside it, a strip of land pulled up with a hole between hill and road): along
 /// the stretch abreast of every hill the road is within 2 blocks of the land as it was
@@ -1555,88 +1595,18 @@ fn hills_are_shaped_by_what_stands_on_them(o: &Out) {
     assert!(seen > 0, "no large hill");
 }
 
-/// Round a mountain's mouths no ground is raised into a level plane wider than what stands
-/// there (play-test of v6: the rock face round the exit mouth raised everything within 36
-/// blocks of it to at least the road's level, a flat shelf over the low shore south of it).
-/// Every 4-connected patch of one height that was raised above the land as it was before the
-/// road is at most as large as the largest site footprint near the mouth.
-fn no_flats_at_mouths(o: &Out) {
-    let s = o.terrain.shaped();
-    let g = &s.surface;
-    let in_site = |x: i32, z: i32| {
-        s.sites.values().any(|sg| {
-            (sg.min.0 - 1..=sg.max.0 + 1).contains(&x) && (sg.min.1 - 1..=sg.max.1 + 1).contains(&z)
-        })
-    };
-    for &(a, b) in &s.caves.stretches_k {
-        for km in [a, b] {
-            let (xm, zm, half) = s.route[km];
-            // (Levelled to about the road's level; the mountain's own rock above is rough.)
-            let floor = half.div_euclid(2);
-            let r = 44;
-            let largest_site = s
-                .sites
-                .values()
-                // (What stands at the mouth, out in the open: not the rooms inside the mountain.)
-                .filter(|sg| {
-                    let dx = (sg.min.0 - xm).max(xm - sg.max.0).max(0);
-                    let dz = (sg.min.1 - zm).max(zm - sg.max.1).max(0);
-                    dx.max(dz) <= 16
-                })
-                .map(|sg| (sg.max.0 - sg.min.0 + 1) * (sg.max.1 - sg.min.1 + 1))
-                .max()
-                .unwrap_or(0)
-                .max(16);
-            let raised = |x: i32, z: i32| {
-                g.idx(x, z).is_some_and(|i| {
-                    g.v[i] > s.land.v[i]
-                        && s.road.v[i] == 0
-                        && s.water.v[i] == NO_WATER
-                        && !s.caves.cells.v[i].carved()
-                        && !in_site(x, z)
-                })
-            };
-            let mut seen = std::collections::BTreeSet::new();
-            for z in zm - r..=zm + r {
-                for x in xm - r..=xm + r {
-                    if seen.contains(&(x, z)) || !raised(x, z) {
-                        continue;
-                    }
-                    let y = g.get(x, z).unwrap();
-                    if (y - floor).abs() > 3 {
-                        continue;
-                    }
-                    let mut patch = vec![(x, z)];
-                    seen.insert((x, z));
-                    let mut k = 0;
-                    while k < patch.len() && patch.len() < 10_000 {
-                        let (px, pz) = patch[k];
-                        k += 1;
-                        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                            let q = (px + dx, pz + dz);
-                            if (q.0 - xm).abs() <= r
-                                && (q.1 - zm).abs() <= r
-                                && !seen.contains(&q)
-                                && raised(q.0, q.1)
-                                && g.get(q.0, q.1) == Some(y)
-                            {
-                                seen.insert(q);
-                                patch.push(q);
-                            }
-                        }
-                    }
-                    assert!(
-                        patch.len() as i32 <= largest_site,
-                        "a raised level patch of {} columns at y {y} round the mouth at x {xm} \
-                         (from {x}, {z}); the largest site there covers {largest_site}",
-                        patch.len()
-                    );
-                }
-            }
-        }
-    }
-}
-
+/// Each mouth is a hole in the mountain's own cliff (docs/proposals/tunnel-mouths.md; play-test
+/// of v4: the portals stood next to the mountain, not in it; v5 to v8 set them in a recess
+/// between wings standing out of the mountain):
+/// - over the portal the rock stands at least the opening plus `COVER`, and 4 rows in, 9 to 12
+///   blocks either side of the road, at least 4 above the road (the cliff runs on along the
+///   flank either way);
+/// - the road reaches the cliff's foot at the land's level: over the 8 points before the mouth
+///   it is within 2 of the land as it was before the road;
+/// - with no cutting and nothing standing out on the approach: 6 to 10 points out (past the
+///   cliff's foot: its talus and the ragged face reach some 5 blocks out), nothing in the 6
+///   columns past the road's paving either side stands more than 2 above both the land as it
+///   was and the road.
 fn mouths_in_rock(o: &Out) {
     let s = o.terrain.shaped();
     let n = s.route.len() as i32;
@@ -1648,34 +1618,66 @@ fn mouths_in_rock(o: &Out) {
             let (sx, sz) = cave::grid_step(&s.route, km);
             let (ix, iz) = (sx * dir, sz * dir);
             let (px, pz) = (-iz, ix);
-            let over = (-2..=2)
-                .map(|l| {
-                    s.surface
-                        .get(xm + 2 * ix + l * px, zm + 2 * iz + l * pz)
-                        .unwrap()
-                })
-                .min()
-                .unwrap();
-            assert!(
-                over >= floor + 12,
-                "the rock over the mouth at ({xm}, {zm}) stands {} above the road",
-                over - floor
-            );
-            let (xo, zo, _) = s.route[(km as i32 - 3 * dir).clamp(0, n - 1) as usize];
+            for l in -2..=2 {
+                let (x, z) = (xm + 2 * ix + l * px, zm + 2 * iz + l * pz);
+                let i = s.surface.idx(x, z).unwrap();
+                let c = s.caves.cells.v[i];
+                let opening = if c.carved() { c.top } else { floor + 5 };
+                assert!(
+                    s.surface.v[i] >= opening + cave::COVER,
+                    "the rock over the mouth at ({xm}, {zm}) stands {} above the road, the opening {}",
+                    s.surface.v[i] - floor,
+                    opening - floor
+                );
+            }
+            let (xi, zi, _) = s.route[(km as i32 + 4 * dir).clamp(0, n - 1) as usize];
             for side in [-1, 1] {
-                let wing = (9..=12)
+                let rock = (9..=12)
                     .map(|l| {
                         s.surface
-                            .get(xo + side * l * px, zo + side * l * pz)
+                            .get(xi + side * l * px, zi + side * l * pz)
                             .unwrap()
                     })
                     .max()
                     .unwrap();
                 assert!(
-                    wing >= floor + 6,
-                    "beside the mouth at ({xm}, {zm}) (side {side}) the rock stands only {} above the road",
-                    wing - floor
+                    rock >= floor + 4,
+                    "beside the mouth at ({xm}, {zm}) (side {side}) the cliff stands only {} above the road",
+                    rock - floor
                 );
+            }
+            for d in 1..=10 {
+                let k = km as i32 - d * dir;
+                if !(0..n).contains(&k) {
+                    break;
+                }
+                let (x, z, h) = s.route[k as usize];
+                let road = h.div_euclid(2);
+                let land = s.land.get(x, z).unwrap();
+                assert!(
+                    d > 8 || (road - land).abs() <= 2,
+                    "{d} before the mouth at ({xm}, {zm}) the road is at {road}, the land at {land}"
+                );
+                if d < 6 {
+                    continue;
+                }
+                for side in [-1, 1] {
+                    // The 6 columns past the road's paving.
+                    let past = (1..=20)
+                        .map(|l| (x + side * l * px, z + side * l * pz))
+                        .skip_while(|&(x, z)| s.road.get(x, z) == Some(1))
+                        .take(6);
+                    for (x, z) in past {
+                        let i = s.surface.idx(x, z).unwrap();
+                        let y = s.surface.v[i];
+                        assert!(
+                            y <= s.land.v[i].max(road) + 2,
+                            "({x}, {z}), {d} before the mouth at ({xm}, {zm}): the ground \
+                             stands at {y}, the land was at {} and the road is at {road}",
+                            s.land.v[i]
+                        );
+                    }
+                }
             }
         }
     }
@@ -1784,7 +1786,6 @@ fn an_underground_area_turns() {
     let (sa, sb) = (cave::grid_step(&s.route, a), cave::grid_step(&s.route, b));
     assert_eq!((sa, sb), ((1, 0), (0, 1)), "east in, south out");
     underground_holds(&o);
-    no_flats_at_mouths(&o);
     // Everything in the area stands in carved space (the side chamber's chest too).
     for (path, thing, at) in &o.leaves {
         if matches!(thing, Thing::Block) && path.contains("/area#2/") {
@@ -3128,6 +3129,20 @@ fn report(o: &Out) {
                     );
                 }
             }
+        }
+    }
+    // Each tunnel mouth: its route point, the road's level there and its way into the mountain
+    // (for `rmlc render --look`).
+    for &(a, b) in &s.caves.stretches_k {
+        for (km, dir) in [(a, 1), (b, -1)] {
+            let (x, z, half) = s.route[km];
+            let (sx, sz) = cave::grid_step(&s.route, km);
+            eprintln!(
+                "mouth k {km} at ({x}, {z}) road y {} into the mountain ({}, {})",
+                half.div_euclid(2),
+                sx * dir,
+                sz * dir
+            );
         }
     }
     let g = &s.surface;
