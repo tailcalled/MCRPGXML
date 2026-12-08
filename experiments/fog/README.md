@@ -190,3 +190,23 @@ Found in the 26.4 jar (server `ResourceManagerRegistryLoadTask`, `LevelStorageSo
 | `make_pack.py` | generates the biomes, zones, wipe, clock and timeline, sheet grid, book, the boss bars in the world, and the resource pack (textures drawn here) |
 | `datapack/` | the hand-written functions (`fog:option/*`, `fog:stop/*`, ...) |
 | `nbt.py` | reads and writes the small NBT file for the boss bars |
+
+## Results (user, 2026-12-08, in a 26.4 client)
+
+| Option | Result |
+|---|---|
+| blindness / blindness x4 | too extreme; the amplifier makes no difference |
+| darkness | its colour oscillation is probably unacceptable |
+| particles | promising but not there: ash, smoke, cloud too mild; spore themed wrong; dust might work but sketchy; ash+cloud too weak |
+| dusk, night | relevant as assists, not carrying the effect alone |
+| rain, thunder | not fog-like |
+| **biome fog** | **works great** |
+| pale_garden | only recolours, no real fog |
+| gloom stages / clock | dynamic biome fog (as intended) |
+| veils | don't really work (maybe the texture's shape) |
+| freezing | freezing, not fog; the hurt effect shows even in the safe version |
+| boss-bar fog | similar to biome fog; `bossbar_dark` irrelevant |
+| sheets | too weird and obvious; glass walls show nothing |
+
+**Verdict:** biome fog (registry content: a warning in singleplayer only) driven by a gloom score; boss-bar fog as the fallback
+without registry content (map-wide, fixed distances); dusk/night and maybe tuned dust particles as assists.
