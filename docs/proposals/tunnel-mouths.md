@@ -39,7 +39,12 @@ Every later fix (wings, flats, the forecourt's roof, `no_flats_at_mouths`) patch
 - **Layout decides the mouth, the terrain follows it** (user: layout dependency). Layout places the portal, as now (the
   area's first thing along the road, its back in the rock); the terrain lays the cliff's foot line **through the
   portal's plane** where it crosses the road, and lets it wander elsewhere. Same order as today, where the foot is put 16
-  blocks before the mouth; no terrain decision feeds back into layout.
+  blocks before the mouth; no terrain decision feeds back into layout. "Follows" means the noise is fitted to the layout's
+  fixed points, as the terrain already does for roads and sites: the foot line's noise offset is pinned to zero at the
+  portal and wanders freely further off; the cliff's height noise is held to at least the opening plus cover near the road.
+  The pins blend over a wide enough stretch, and the noise's own range includes the needed height, so a pin rarely pulls
+  hard (a hard pull shows as a kink: judge in the renders). Never the other way: layout doesn't place the mouth where the
+  noise happens to make a cliff.
 - **The road reaches the foot at the land's level**, with **little or no cutting** (user: cutting the road into the slope
   risks looking unnatural); where the land rises toward the cliff the road follows it by its ordinary slope rules.
 - **Cover** (rock over every carved column) is a condition on the mountain's height, met by the mountain itself, never by
