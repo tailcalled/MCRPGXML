@@ -134,7 +134,7 @@ v7 (the user's review of v6, the "Terrain v7" items):
   which faded toward the road's level and so raised every lower column within 36 blocks of
   the mouth to it (a level shelf of land at y 65 over the low shore, and another north of
   the mouth). It now fades toward the land as it is. Test `no_flats_at_mouths` (both gone in
-  v9: the mouth is a hole in the mountain's cliff).
+  v9: the mouth sits at the mountain's own foot).
 - **No wall where the far terrain rises** (play-test of v7: seed 42, north of the road in the
   Mirefen, a long, straight, bare stone cliff; seed 0 has one along z ≈ -10, x 239 to 355).
   Not the near/far seam itself: there near and far agree (the hills and mountains start at
@@ -208,12 +208,15 @@ v8 (the terrain leftovers of v6 and v7):
   bridge, `look1_*` and `look2_*` the Underdelve's mouths; `landforms/look0_*` the tall
   stack's stepped bridge; `after/underground_turn*` the probe map `underground_turn.rml`).
 
-v9 (docs/proposals/tunnel-mouths.md, accepted as a trial): **a tunnel mouth is a hole in the
-mountain's own cliff**. One cliff for the map (`cliff.rs`, section "Cliffs"), used by the sea
-stacks' faces, new crags on the cliffs edge's mountains and the mountain over an underground
-area, which now ends in that cliff along its whole foot line, pinned through each portal's
-plane; cover over the carved space is the mountain's own height. The cover cones, the
-cutting, the mouth faces and their wings are gone (section "Underground", "The mountain").
+v9 (docs/proposals/tunnel-mouths.md, accepted as a trial, then revised): **a tunnel mouth sits
+at the foot of the mountain itself**. The mountain over an underground area is the far
+mountains' kind (`shape::mountain`), its foot line pinned through each portal's plane; near
+the mouth its foot rises faster, at the far mountains' steepest, until there is rock enough
+over the opening; cover over the carved space is the mountain's own height. The cover cones,
+the cutting, the mouth faces and their wings are gone (section "Underground", "The
+mountain"). The trial's first version (one cliff for the map: a cliff at the mountain's foot,
+a plateau behind it, crags on every cliffs edge) was dropped after the user's play-test: the
+far mountains have no cliffs, only steep slopes with rock where steep.
 
 v9, also (the user: the main road was "flat as a pancake" inside areas; investigation
 `docs/reports/current/2026-12-08-flat-road.md`):
@@ -475,37 +478,40 @@ and painting carves it out of the rock.
   it leads off, and whatever stands within 10 blocks of a road inside gets the rock between it
   and the road carved straight across (a forecourt), so a side chamber's door opens onto its
   passage (play-test: the chambers stood sealed in rock).
-- **The mountain** (`cave::mountain`, terrain v9; docs/proposals/tunnel-mouths.md): the
-  stretch is a mountain in its own right, excluded from the playable strip, and it **ends in
-  the map's one cliff** (`cliff.rs`, "Cliffs" below) along its whole foot line, which runs
-  across the land at each mouth from the strip's one edge to the other; a tunnel mouth is a
-  hole in that cliff. Behind the cliff's rim the mountains of a cliffs edge rise
-  (`shape::mountain_body`: the foothills and the rise, without the crags, which this cliff
-  replaces), on broken ground (knolls and hollows), easing down by the sea like the others and
-  fading 60 to 110 blocks from the road, so the mountain stands whatever the map's `edge` is.
-  The cliff is 6 to 16 above the land by noise. **Layout decides the mouth, the terrain
-  follows**: the foot line goes through each portal's plane (between the last route point
-  outside and the first inside: the portal's front rows stand at the foot, its back rows in
-  the rock) where it crosses the road; its wander (spurs and bays up to 28 blocks, larger far
-  from the road; v4's ran straight across the land) is pinned to zero there and blends to free
-  between 8 and 56 blocks from the mouth, and a smaller wander (2 blocks) makes the face's plan
-  ragged everywhere except beside the road and what layout placed, where the face is sheer and
-  bare (a portal stands in it, its forecourt against clean rock). Away from the mouths, carved
-  space keeps 6 blocks behind the line (a bay never opens a side chamber). **Cover** (at
-  least `COVER`, 4, blocks of rock over every carved column) is a condition on the mountain's
-  height: where its own height falls short over carved space (the opening at a mouth
-  included), the mountain is lifted there in a broad swell (the largest shortfall within 16
-  blocks, averaged over 8 either way: never less than the shortfall over carved space), so the
-  cliff over a mouth stands at least the opening plus the cover and eases back to its own
-  height either side. `cave::enforce` keeps the guarantee after rounding. **The road reaches
-  the foot at the land's level** (level through the mouth at the land 12 blocks out, as
-  before), with no cutting: nothing is raised over the road's approach. v5 to v8 built the
-  mouth from five shapes taking the highest at each column (the mountain with its foot 16
-  blocks before the mouth, cover cones falling 2.2 per block, a cutting for the road, a rock
-  face with wings round each portal, the portal); every later fix patched their overlaps, and
-  the result was a recess in a flat wall standing out of the mountain (user, 2026-12-08). All
-  but the mountain and the portal are gone, with the rule that only existed for their
-  overlaps (`no_flats_at_mouths`: the mouth face's fade raised a level shelf).
+- **The mountain** (`cave::mountain`, terrain v9; docs/proposals/tunnel-mouths.md, "Revision
+  after the trial"): the stretch is a mountain in its own right, excluded from the playable
+  strip, and **the far mountains' kind** (`shape::mountain`: the foothills, the rise, the
+  ridged crests; rock where steep, as painting does everywhere), standing on the land with its
+  detail and fading 60 to 110 blocks from the road, so it stands whatever the map's `edge` is.
+  **Layout decides the mouth, the terrain follows**: the mountain's foot line runs across the
+  land at each mouth through the portal's plane (between the last route point outside and the
+  first inside: the portal's front rows stand at the foot, its back rows in the rock; square to
+  the road there, easing into the route's frame further off); its wander (spurs and bays up to
+  28 blocks, larger far from the road; v4's ran straight across the land) is pinned to zero
+  there and blends to free between 8 and 56 blocks from the mouth. Away from the mouths, carved
+  space keeps 6 blocks behind the line (a bay never opens a side chamber). **Its foot rises
+  faster by the road**: there it climbs the mountains' profile 4 times as fast
+  (`cave::STEEPEST` / `FOOT_SLOPE`: the far mountains' steepest slope, 3 blocks per block, the
+  climb over 4 blocks being at most 12 in 999 places of 1000 behind a cliffs edge, over their
+  foot's 0.75) until it has made up the 16 blocks' head start the v8 foot had there
+  (`MOUNTAIN_LEAD`), then on at the ordinary rate; away from the road (8 to 56 blocks) the
+  ordinary foot. By the sea it eases down like the other mountains, except at a mouth (v4's
+  exit stood beside a low shore), over the same 8 to 56 blocks. **Cover** (at least `COVER`,
+  4, blocks of rock over every carved column) is a condition on the mountain's height: where
+  its own height still falls short over carved space (above all over the opening, where the
+  mountain has only just begun), it rises from there at most `STEEPEST` blocks per block until
+  there is rock enough (`COVER` and a block); never in front of a mouth's plane, so over the
+  opening the rock stands straight up from the portal for the last few blocks (the opening's
+  top and its cover must stand right at the plane). `cave::enforce` keeps the guarantee after
+  rounding. **The road reaches the foot at the land's level** (level through the mouth at the
+  land 12 blocks out, as before), with no cutting: nothing is raised over the road's approach.
+  v5 to v8 built the mouth from five shapes taking the highest at each column (the mountain with
+  its foot 16 blocks before the mouth, cover cones falling 2.2 per block with 4 to spare, a
+  cutting for the road, a rock face with wings round each portal, the portal); every later fix
+  patched their overlaps, and the result was a recess in a flat wall standing out of the
+  mountain (user, 2026-12-08). All but the mountain and the portal are gone, with the rule that
+  only existed for their overlaps (`no_flats_at_mouths`: the mouth face's fade raised a level
+  shelf).
 - **Paint**: air over each carved floor; the rock just over the air is stone (no subsoil in a
   ceiling); hewn walls and vaults in a mix of stone, andesite, tuff, cobblestone and mossy
   cobblestone with glow lichen here and there (light 7); dressed walls where asked. Only rock
@@ -546,9 +552,9 @@ mouth; everything standing inside can be walked to from the road (the side chamb
 can walk onto the mountain over the carved space or anywhere more than 12 blocks above the
 road outside what is placed (`no_climbing_the_mountains`; v3 failed it in 13 places on the
 lamplighter); the road past the exit can be walked to from the spawn; same seed, same bytes;
-supports give way to a shrine too deep to fit between them; each mouth is a hole in the
-cliff (`mouths_in_rock`, v9): the opening plus `COVER` of rock over the portal, the cliff at
-least 4 above the road 9 to 12 blocks either side 4 rows in, the road within 2 of the land
+supports give way to a shrine too deep to fit between them; each mouth sits at the
+mountain's foot (`mouths_in_rock`, v9): the opening plus `COVER` of rock over the portal, the
+mountain at least 4 above the road 9 to 12 blocks either side 4 rows in, the road within 2 of the land
 as it was over the 8 points before the mouth, and nothing past the paving more than 2 above
 both the land and the road 6 to 10 points out (no cutting; v5 to v8 checked the old face's 12
 blocks and its wings); a shut grate (iron bars)
@@ -743,8 +749,7 @@ running back beside it). Beyond it, after 6 to
 blocks from everything placed.
 
 - **Cliffs**: the mountains' foothills rise from the seam (above) and the mountains behind
-  them. Their foot is gentle (v6), so the barrier at the seam is what stops players. Past the
-  foothills the map's cliff breaks the mountainside in crags (Cliffs, below; v9).
+  them. Their foot is gentle (v6), so the barrier at the seam is what stops players.
 - **Forest**: the band is a **treeline** of separate trees (v6: each crown is placed round its
   trunk: a tree stands only where the four columns beside it are treeline too, the trunk ends
   two under the crown's top with leaves over it, and boughs close round it on all four sides
@@ -802,47 +807,12 @@ and must never land beyond the band; with barriers ignored it checks what the la
 hold alone. The tests run it on several seeds of a map with every landform, a map with sea,
 forest and cliff edges, an all-forest map (no barriers), and the lamplighter map.
 
-## Cliffs
-
-One cliff for the whole map (`cliff.rs`, terrain v9; user, 2026-12-08: a mouth's cliff
-mustn't look unlike every other cliff). A sea stack's faces, the crags of a cliffs edge's
-mountains and the cliff at the foot of the mountain over an underground area all come from
-the same functions; each caller gives the cliff's line (how far a column stands in front of
-it), its rim and the level at its foot, so **the height is a parameter** and nothing else:
-- **The face** (`cliff::height`): from the rim it drops 1.5 to 11.5 blocks per block by
-  noise (here sheer, there a steep slope of broken rock), sticking at **ledges** every 3 to 6
-  blocks, and flares into a **talus** at the foot, 2.5 to 5 blocks over the foot at the face
-  and falling 1.6 per block outward (less under a cliff lower than 10 blocks: a low cliff sheds
-  less). `sheer` makes it sheer without a talus where layout put something at its foot.
-- **The rim crumbles** (`cliff::crumble`): up to 2.5 blocks, here and there.
-- **The lip** (`cliff::lip`): here and there the rim's top block or two jut out over the face.
-- **Rubble** (`cliff::rubble`): fallen blocks about the foot, thinning out over 7 blocks.
-- **Rock where steep** is painting's own rule.
-
-Where they differ, and why (each a parameter of the caller):
-- **Sea stacks** (Sea stacks, below): the rim is the stack's top, the foot the sea's level; the
-  rubble lies in the water (some breaks the surface), and the sea cuts a **notch** along the
-  waterline (the sea's work, not the cliff's, so the stack keeps it). Its numbers are those the
-  stacks had (the rule was theirs).
-- **Crags** (`shape::crag`, on every mountain of a cliffs edge): a line wandering 6 either way
-  of 40 blocks past the seam (past the foothills' twenty blocks by a face's whole reach, so the
-  seam and the foothills keep their slope: v7's test of the seam still holds), up to 12 high by
-  noise along it and none at all in stretches, everything behind it that much higher; lip and
-  rubble on the painted ground.
-- **The mountain over an underground area** (Underground, above): its cliff stands at its
-  foot, 6 to 16 high, pinned through each portal's plane, sheer and bare beside the road and
-  what layout placed, and in its place the mountain has no crags.
-
-Before v9 the cliffs edge had no cliff (its foothills rose from the seam into the mountains),
-the stacks had their own faces (`pillar_face`, now a call of `cliff::height`) and the mouths
-had a face of their own.
-
 ## Sea stacks
 
 A `pillar` beside the road stands out from its lane across water as wide as its height less 2,
 at least 8 (`shape::stack_gap`, reserved by the route layout; v8: always 8). Its plan is a
 blob between a circle and a square, broken by noise at two scales into
-bays, buttresses and spurs; its faces (the map's one cliff, "Cliffs" above) drop 1.5 to 11.5 blocks per block (here sheer, there a
+bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a
 steep slope) and stick at ledges every 3 to 6 blocks, flaring into a talus at the foot. Along
 the waterline the sea has cut a **notch** under it in stretches (the face's rock overhangs a
 two-block gap above the water) nearly all round, and behind it a lower notch a block further

@@ -362,13 +362,8 @@ pub struct Shaped {
     pub arch: Grid<i32>,
     /// What is carved underground (tunnels, rooms, side passages).
     pub caves: super::cave::Caves,
-    /// Blocks of rock standing over the heightfield: a cliff's lip jutting out, the rubble at
-    /// its foot, the rock over a sea stack's notch: `(x, y, z)`.
+    /// Loose rock jutting out from under a sea stack's lip (an undercut look): `(x, y, z)`.
     pub overhang: Vec<(i32, i32, i32)>,
-    /// How far each column stands in front of a cliff's line (`cliff.rs`: the crags, the
-    /// mountain over an underground stretch; from 1.5 behind it, over its rim, to its face's
-    /// reach), or `f32::MAX`: not on a cliff's face.
-    pub cliffs: Grid<f32>,
     /// Site footprints (vegetation keeps off them).
     pub occupied: Grid<bool>,
     /// Tidal flats (shallows): sand and mud a block under the water or just breaking it,
@@ -734,9 +729,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             r + calm * shore * (0.5 + rough(i)) * near_relief(k_near, x as f32, z as f32)
         })
         .collect();
-    // How far each column stands in front of a cliff's line (the crags, the mountain over an
-    // underground stretch), on its face and rim: its lip and rubble come last.
-    let mut cliffs = base.like(f32::MAX);
     for (i, &r) in near_land.iter().enumerate() {
         let (x, z) = base.xz(i);
         let (fx, fz) = (x as f32, z as f32);
@@ -758,11 +750,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         if c > 0.0 {
             t += c * (r + coast * mountain(e, fx, fz, k_mtn, k_hill));
             a += c * seam;
-            // On a crag's face (its lip and rubble, below).
-            let (_, s, high) = crag(e, fx, fz, k_mtn);
-            if c >= 0.5 && coast * high > 2.0 && s > -1.5 && s < CRAG_FRONT {
-                cliffs.v[i] = s;
-            }
         }
         if f > 0.0 {
             let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
@@ -1287,22 +1274,24 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             },
         );
     }
-    // The mountain over it, ending in a cliff along its foot.
+    // The mountain over it.
     let rise = |i: usize, e: f32| -> f32 {
         let (x, z) = base.xz(i);
-        let (fx, fz) = (x as f32, z as f32);
-        coast_factor(to_sea.v[i], fx, fz, k_hill) * mountain_body(e, fx, fz, k_mtn, k_hill)
+        mountain(e, x as f32, z as f32, k_mtn, k_hill)
+    };
+    let coast = |i: usize| -> f32 {
+        let (x, z) = base.xz(i);
+        coast_factor(to_sea.v[i], x as f32, z as f32, k_hill)
     };
     let ground = super::cave::Ground {
         dr,
-        paved: &main.paved,
         along: &rf.along,
         route: &route,
         land: &detailed,
         rise: &rise,
-        placed: &grid::distance(&occupied),
+        coast: &coast,
     };
-    super::cave::mountain(&caves, &mut h, &ground, &mut cliffs, seed);
+    super::cave::mountain(&caves, &mut h, &ground, seed);
     lay_road(
         &mut h,
         &mut road,
@@ -1433,39 +1422,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         );
     }
 
-    // --- Cliffs (the crags, the mountain over an underground stretch): here and there the
-    // rim juts out over the face, and fallen blocks lie about the foot (`cliff`; a sea
-    // stack has its own, above).
-    let (k_lip, k_rubble) = (
-        noise::sub(seed, "cliff-lip"),
-        noise::sub(seed, "cliff-rubble"),
-    );
-    for i in 0..w * d {
-        let s = cliffs.v[i];
-        if s == f32::MAX
-            || road.v[i] != 0
-            || occupied.v[i]
-            || deck.v[i] != NO_WATER
-            || plan.v[i] != NO_WATER
-            || caves.cells.v[i].carved()
-        {
-            continue;
-        }
-        let (x, z) = base.xz(i);
-        let h0 = hi.v[i];
-        let rim = hi.neighbours(i).map(|j| hi.v[j]).max().unwrap_or(h0);
-        super::cliff::lip(k_lip, x, z, s, h0, rim, &mut overhang);
-        // (On the ground before the face, not against it.)
-        if let Some(r) = super::cliff::rubble(k_rubble, x, z, s)
-            && rim <= h0 + 1
-        {
-            overhang.push((x, h0 + 1, z));
-            if r == 2 {
-                overhang.push((x, h0 + 2, z));
-            }
-        }
-    }
-
     // --- The forest band: a thicket too high to climb.
     let mut inner = base.like(f32::MIN);
     for i in 0..w * d {
@@ -1594,7 +1550,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         arch,
         caves,
         overhang,
-        cliffs,
         occupied,
         flats: flats_at,
         areas: sk.areas.clone(),
@@ -1788,49 +1743,15 @@ fn road_columns(
 /// eased off higher up, a wall at the foot), ridged crests up to 60 above, over 80 blocks.
 /// The rise starts `MOUNTAIN_FOOT` blocks past the seam (v8 started it at the seam, so under
 /// a high crest the foothills and the rise climbed together, 8 or 9 blocks in 6 over long
-/// stretches). Past the foothills, crags (`crag`) break the slope here and there. Rock shows
-/// only where it's steep. The cliffs edge and the mountain over an underground area both use
-/// it.
+/// stretches). Rock shows only where it's steep. The cliffs edge and the mountain over an
+/// underground area both use it.
 fn mountain(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
-    mountain_body(e, fx, fz, k_mtn, k_hill) + crag(e, fx, fz, k_mtn).0
-}
-
-/// A mountain without its crags: what rises behind the cliff at the foot of the mountain over
-/// an underground stretch (that cliff takes the crags' place there).
-fn mountain_body(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
     let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
     let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
     let foot = smoothstep(-4.0, 20.0, e) * (3.0 + 6.0 * body);
     let u = ((e - MOUNTAIN_FOOT).max(0.0) / 80.0).min(1.0);
     let rise = 0.6 * u * u * (3.0 - 2.0 * u) + 0.4 * u;
     foot + rise * (16.0 + 44.0 * crest)
-}
-
-/// The tallest crag (by noise along the mountainside, none in stretches between).
-const CRAG_HIGH: f32 = 12.0;
-/// How far in front of its line a crag's face and talus may reach (a face of `CRAG_HIGH` at
-/// its gentlest, 1.5 blocks per block, and its talus).
-const CRAG_FRONT: f32 = 14.0;
-/// How far a crag's line wanders either way.
-const CRAG_WANDER: f32 = 6.0;
-/// Where the mountains' crags stand, past the seam: beyond the foothills' twenty blocks by
-/// the face's whole reach and the line's wander, so the foothills and the seam keep their
-/// slope (v7: the near land rises into the far terrain without a wall).
-const CRAG_AT: f32 = 20.0 + CRAG_FRONT + CRAG_WANDER;
-
-/// A crag on a mountainside `e` blocks past the seam: the map's one cliff (`cliff::height`)
-/// across the slope, everything behind it standing its height higher; its height varies along
-/// it by noise, none at all in stretches (the slope runs on unbroken there). Its added height,
-/// how far in front of its line the column is, and its height there.
-fn crag(e: f32, fx: f32, fz: f32, k_mtn: u64) -> (f32, f32, f32) {
-    let line = CRAG_AT + CRAG_WANDER * noise::fbm(k_mtn ^ 21, fx, fz, 40.0, 2);
-    let high = CRAG_HIGH * smoothstep(-0.1, 0.4, noise::fbm(k_mtn ^ 23, fx, fz, 70.0, 2));
-    let s = line - e;
-    if high < 0.5 {
-        return (0.0, s, 0.0);
-    }
-    let added = super::cliff::height(k_mtn ^ 25, high, 0.0, s, fx as i32, fz as i32, 0.0).max(0.0);
-    (added, s, high)
 }
 
 /// The near land's own character, in blocks around its base level (terrain v6): rolling
@@ -2412,8 +2333,15 @@ fn stack(
     let k_lip = noise::sub(lf.key, "lip");
     for z in lf.min.1 - 4..=lf.max.1 + 4 {
         for x in lf.min.0 - 4..=lf.max.0 + 4 {
-            if let Some(h) = hi.get(x, z) {
-                super::cliff::lip(k_lip, x, z, sd(x, z), h, top, overhang);
+            let s = sd(x, z);
+            if !(0.3..=1.3).contains(&s) || hi.get(x, z).is_none_or(|h| h >= top - 3) {
+                continue;
+            }
+            if noise::unit(k_lip, x, z) < 0.3 {
+                overhang.push((x, top, z));
+                if noise::unit(k_lip ^ 1, x, z) < 0.4 {
+                    overhang.push((x, top - 1, z));
+                }
             }
         }
     }
@@ -2441,11 +2369,9 @@ fn stack(
                 hi.v[i] = SEA_LEVEL - 1;
                 plan.v[i] = SEA_LEVEL;
                 plan_kind.v[i] = WaterKind::Sea;
-            } else if let Some(r) = super::cliff::rubble(k_rub, x, z, s)
-                && h0 < SEA_LEVEL
+            } else if s > 1.0 && h0 < SEA_LEVEL && noise::unit(k_rub, x, z) < 0.16 * (1.0 - s / 7.0)
             {
-                // (In the water: some of it breaks the surface.)
-                hi.v[i] = SEA_LEVEL - 1 + r;
+                hi.v[i] = SEA_LEVEL - 1 + (noise::hash(k_rub, x, z) % 3) as i32;
                 if hi.v[i] < SEA_LEVEL {
                     plan.v[i] = SEA_LEVEL;
                     plan_kind.v[i] = WaterKind::Sea;
@@ -2782,10 +2708,22 @@ fn pillar_sd(lf: &Landform, x: i32, z: i32) -> f32 {
     (r - 1.0) * ax.min(az) + n - 1.4
 }
 
-/// A pillar's face `sd` blocks outside its outline, under its rim at `top`: the map's one
-/// cliff (`cliff::height`) over the sea.
+/// A pillar's face `sd` blocks outside its outline, under its rim at `top`: here sheer, there
+/// stepping down in ledges, there a steep slope of broken rock; flaring into a talus at the
+/// foot.
 fn pillar_face(lf: &Landform, top: f32, sd: f32, x: i32, z: i32) -> f32 {
-    super::cliff::height(lf.key, top, SEA_LEVEL as f32, sd, x, z, 0.0)
+    let (fx, fz) = (x as f32, z as f32);
+    let n = noise::fbm(lf.key ^ 13, fx, fz, 6.0, 2) * 0.5 + 0.5;
+    let steep = 1.5 + 10.0 * n * n;
+    let terrace = noise::fbm(lf.key ^ 17, fx, fz, 9.0, 2).max(0.0);
+    let drop = sd * steep;
+    // Ledges: the drop sticks at a few heights for a while.
+    let step = 3.0 + 3.0 * terrace;
+    let k = (drop / step).floor();
+    let ledged = k * step + (drop - k * step).min(step * (1.0 - terrace));
+    let face = top - ledged;
+    let foot = SEA_LEVEL as f32 + 2.5 - 1.6 * sd + 2.5 * n;
+    face.max(foot).min(top)
 }
 
 /// A landform's outline wobble at a column: a low-frequency offset in blocks.
@@ -2831,7 +2769,10 @@ fn raise(h: &mut Grid<f32>, tops: &mut Grid<f32>, lf: &Landform, around: f32, ba
                 let roll = 1.3 * noise::fbm(lf.key ^ 3, fx, fz, 22.0, 2);
                 lf.top as f32 + swell + roll * smoothstep(0.0, 6.0, -sd)
             }
-            Form::Pillar if sd > -2.0 => lf.top as f32 - super::cliff::crumble(lf.key, x, z, sd),
+            Form::Pillar if sd > -2.0 => {
+                let n = noise::fbm(lf.key ^ 5, fx, fz, 4.0, 2).max(0.0);
+                lf.top as f32 - 2.5 * n * smoothstep(-0.9, 0.5, sd)
+            }
             _ => lf.top as f32,
         };
         if lf.form == Form::Pillar && sd > 0.0 {

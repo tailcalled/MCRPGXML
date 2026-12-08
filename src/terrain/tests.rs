@@ -722,15 +722,13 @@ fn no_walls(o: &Out) {
                 }
             }
             // One or two wide, two above both sides (not on the rough mountain over an
-            // underground stretch, nor on a cliff's ledged face: a sea stack's, a crag's, the
-            // foot of the mountain over an underground stretch; the map's one cliff, v9).
+            // underground stretch, nor on a sea stack's ledged faces).
             let stack = o.forms.iter().any(|(p, lo, hi)| {
                 p.ends_with("/sea_stack")
                     && (lo.0 - 12..=hi.0 + 12).contains(&x)
                     && (lo.1 - 12..=hi.1 + 12).contains(&z)
             });
-            let cliff = s.cliffs.get(x, z).is_some_and(|c| c != f32::MAX);
-            if s.mountain.get(x, z) == Some(true) || stack || cliff {
+            if s.mountain.get(x, z) == Some(true) || stack {
                 continue;
             }
             for (dx, dz) in [(1, 0), (0, 1)] {
@@ -767,8 +765,7 @@ fn no_walls(o: &Out) {
 /// step much steeper than the land either side of it) (play-test of v4: across the road either side of Emberwick, steps of 1 to 3 blocks of
 /// bare rock where the land's level came from the nearest road point, which jumps from one
 /// bend of a winding road to another far from it). Counted per line across x and along z;
-/// the mountains over underground stretches and cliffs' ledged faces (the map's one cliff:
-/// they are meant to step, v9) and the world's raised rim
+/// the mountains over underground stretches (their mouths' cliffs) and the world's raised rim
 /// aside.
 fn no_seams(o: &Out) {
     let s = o.terrain.shaped();
@@ -788,9 +785,7 @@ fn no_seams(o: &Out) {
         step >= 2 && 2 * step - (a - o).abs() - (c - b).abs() >= 3
     };
     let mut worst = (0, String::new());
-    let mountain = |x: i32, z: i32| {
-        s.mountain.get(x, z) == Some(true) || s.cliffs.get(x, z).is_some_and(|c| c != f32::MAX)
-    };
+    let mountain = |x: i32, z: i32| s.mountain.get(x, z) == Some(true);
     for x in x0..x1 {
         let n = (z0 + 1..z1)
             .filter(|&z| {
@@ -1595,12 +1590,12 @@ fn hills_are_shaped_by_what_stands_on_them(o: &Out) {
     assert!(seen > 0, "no large hill");
 }
 
-/// Each mouth is a hole in the mountain's own cliff (docs/proposals/tunnel-mouths.md; play-test
-/// of v4: the portals stood next to the mountain, not in it; v5 to v8 set them in a recess
-/// between wings standing out of the mountain):
-/// - over the portal the rock stands at least the opening plus `COVER`, and 4 rows in, 9 to 12
-///   blocks either side of the road, at least 4 above the road (the cliff runs on along the
-///   flank either way);
+/// Each mouth sits at the mountain's own foot (docs/proposals/tunnel-mouths.md; play-test of
+/// v4: the portals stood next to the mountain, not in it; v5 to v8 set them in a recess between
+/// wings standing out of the mountain):
+/// - over the opening (the carved columns 2 rows in, within 2 of the road's middle) the rock
+///   stands at least the opening plus `COVER`, and 4 rows in, 9 to 12 blocks either side of the
+///   road, at least 4 above the road (the mountain runs on along the flank either way);
 /// - the road reaches the cliff's foot at the land's level: over the 8 points before the mouth
 ///   it is within 2 of the land as it was before the road;
 /// - with no cutting and nothing standing out on the approach: 6 to 10 points out (past the
@@ -1618,11 +1613,16 @@ fn mouths_in_rock(o: &Out) {
             let (sx, sz) = cave::grid_step(&s.route, km);
             let (ix, iz) = (sx * dir, sz * dir);
             let (px, pz) = (-iz, ix);
+            let mut over = 0;
             for l in -2..=2 {
                 let (x, z) = (xm + 2 * ix + l * px, zm + 2 * iz + l * pz);
                 let i = s.surface.idx(x, z).unwrap();
                 let c = s.caves.cells.v[i];
-                let opening = if c.carved() { c.top } else { floor + 5 };
+                if !c.carved() {
+                    continue;
+                }
+                over += 1;
+                let opening = c.top;
                 assert!(
                     s.surface.v[i] >= opening + cave::COVER,
                     "the rock over the mouth at ({xm}, {zm}) stands {} above the road, the opening {}",
@@ -1630,6 +1630,7 @@ fn mouths_in_rock(o: &Out) {
                     opening - floor
                 );
             }
+            assert!(over > 0, "no opening 2 rows into the mouth at ({xm}, {zm})");
             let (xi, zi, _) = s.route[(km as i32 + 4 * dir).clamp(0, n - 1) as usize];
             for side in [-1, 1] {
                 let rock = (9..=12)
@@ -3144,6 +3145,37 @@ fn report(o: &Out) {
                 sz * dir
             );
         }
+    }
+    // How steep the far mountains are (behind a cliffs edge, 10 blocks past the seam or more):
+    // the climb over 4 blocks along x or z, in blocks.
+    {
+        let g = &s.surface;
+        let mut climbs = Vec::new();
+        for i in 0..g.v.len() {
+            let (x, z) = g.xz(i);
+            let far = |j: usize| {
+                s.edges.v[j][features::Edge::Cliffs.index()] > 0.5
+                    && s.strip.v[j] - s.band_start.v[j] > 10.0
+                    && s.water.v[j] == NO_WATER
+                    && !s.mountain.v[j]
+            };
+            if !far(i) {
+                continue;
+            }
+            for (dx, dz) in [(4, 0), (0, 4)] {
+                if let Some(j) = g.idx(x + dx, z + dz).filter(|&j| far(j)) {
+                    climbs.push((g.v[j] - g.v[i]).abs());
+                }
+            }
+        }
+        eprintln!("far mountains: climb over 4 blocks {}", pct(&mut climbs));
+        let q = |p: f32| {
+            climbs
+                .get(((climbs.len().max(1) - 1) as f32 * p) as usize)
+                .copied()
+                .unwrap_or(0)
+        };
+        eprintln!("  p95 {} p99 {} p99.9 {}", q(0.95), q(0.99), q(0.999));
     }
     let g = &s.surface;
     let near = |i: usize| s.strip.v[i] < s.band_start.v[i];
