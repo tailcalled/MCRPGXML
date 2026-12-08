@@ -57,3 +57,16 @@ Every later fix (wings, flats, the forecourt's roof, `no_flats_at_mouths`) patch
 
 Renders of both Underdelve mouths today (seed 42, several angles, close), and of the mountain's flank either side, so the
 change can be judged against them.
+
+## Revision after the trial (user, 2026-12-08)
+
+The trial (v9, docs/reports/current/2026-12-08-tunnel-mouths.md) made a cliff with the mouth in it, but the mountain behind
+became a flat grassy plateau, unlike the far terrain's mountains, and the `cliffs` edge got new crags on every map so that
+it would match. "One cliff rule" rested on a wrong assumption: the far mountains have no cliffs, only steep slopes with
+rock where steep. Decided instead:
+- **The mountain over the tunnel is the far mountains' kind** (`shape::mountain`: crests, rock where steep), as in v8.
+- **Its foot rises faster near the mouth**, like the steepest parts of the far mountains, until there is rock enough over
+  the opening: the same kind of slope, steeper there; not a different shape.
+- **Kept from the trial:** the foot line through the portal's plane, no cutting, the road at the land's level, no cones,
+  face or wings.
+- **Dropped:** the plateau, the crags on the `cliffs` edge (M.18), and the test exemptions they needed (M.19).
