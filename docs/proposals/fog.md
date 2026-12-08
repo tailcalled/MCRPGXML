@@ -1,6 +1,6 @@
 # Proposal: fog (2026-12-08)
 
-Status: **draft for the user.** From the fog experiment (`experiments/fog/README.md`, results by the user;
+Status: **accepted** (user, 2026-12-08), as revised below. From the fog experiment (`experiments/fog/README.md`, results by the user;
 `docs/reports/done/2026-12-08-fog.md`). The Lamplighter's premise needs fog that follows the gloom.
 
 ## What the experiment settled
