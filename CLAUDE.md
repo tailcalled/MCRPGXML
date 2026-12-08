@@ -157,8 +157,9 @@ The main session may commit freely to `master` (user-approved). Subagents may co
 - Subagents work in their own worktree and commit to its branch; the main session merges into `master`.
 - Never rewrite history (no rebase/amend/force-push) and never merge; merges are the main session's job.
 - **The main checkout is the user's** (user, 2026-12-04): they start the game from it at any time. The main session merges,
-  compiles and tests in a worktree of its own (`.claude/worktrees/main-session`, on a branch `integration`) and only
-  fast-forwards `master` in the main checkout to what has passed there. `scripts/play.sh` compiles into `target/play`,
+  compiles and tests in a worktree of its own (`.claude/worktrees/main-session`, on a branch `integration`) and
+  fast-forwards `master` in the main checkout as soon as a merge compiles, so the user can look at new work at once; the full
+  tests run afterwards, and what they find is fixed by a new commit (user, 2026-12-08). `scripts/play.sh` compiles into `target/play`,
   which nobody else uses, so it never waits for another build. `scripts/hand-over.sh` (run in
   that worktree) does the fast-forward and also puts a finished, optimized `rmlc` into `target/ready`, so the user doesn't have to
   compile after an update. Builds by the main session and the agents run under `nice`.
