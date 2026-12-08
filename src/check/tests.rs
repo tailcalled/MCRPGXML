@@ -3105,3 +3105,47 @@ component m() {
 }"#,
     );
 }
+
+#[test]
+fn whether_a_build_or_markup_reads_a_param_goes_by_resolved_names() {
+    // A comment naming the param, or a local of the same name, is no read: no error on a
+    // guess (the build stage judges what the names can't show).
+    let tower = |build: &str| {
+        format!(
+            r#"component tower(height: int = 3) -> Prop {{
+    fn build(box: Box) {{ {build} }}
+}}
+component m() {{
+    <map title="T"><area><tower height={{n}}/></area></map>
+    state n: int = 2;
+}}"#
+        )
+    };
+    no_errors(&tower(
+        "// height is ignored here\n        box.set(0, 0, 0, \"stone\");",
+    ));
+    no_errors(&tower(
+        r#"for height in 0..3 { box.set(0, height, 0, "stone"); }"#,
+    ));
+    // A `let` computed from it is a read.
+    one_error(
+        &tower(r#"let h = height + 1; box.set(0, h, 0, "stone");"#),
+        &["`<tower>`'s `build` reads `height`"],
+    );
+    // The same for an item component's markup.
+    let token = |markup: &str| {
+        format!(
+            r#"component token(n: int = 0) {{ {markup} }}
+component m() {{
+    <map title="T"><area><lever on:use={{go}}/></area></map>
+    state lit: int = 0;
+    fn go() {{ player.give(<token n={{lit}}/>); }}
+}}"#
+        )
+    };
+    no_errors(&token(r#"<paper name="Token"/> /* n is unused */"#));
+    one_error(
+        &token(r#"<paper name="Token"><lore>"{n}"</lore></paper>"#),
+        &["`<token>`'s `n`", "the state `lit`"],
+    );
+}

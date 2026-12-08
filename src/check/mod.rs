@@ -513,6 +513,10 @@ pub(crate) struct Checker<'a> {
     ended: BTreeMap<String, flow::Ended>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
+    /// A value from the state given to a param (component, param, whether it matters to the
+    /// `build` or to the markup, the error): an error once the names show the component reads
+    /// it there ([`Checker::check_param_reaches`]).
+    pending_param_reads: Vec<(CompId, String, bool, Diagnostic)>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
     /// goes before `.` or as a call argument, and for chains, whose outermost link is optional.
     pos_next: flow::Pos,
@@ -559,6 +563,7 @@ impl<'a> Checker<'a> {
             effects: None,
             ended: BTreeMap::new(),
             pending_events: Vec::new(),
+            pending_param_reads: Vec::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
             places: Vec::new(),
@@ -577,6 +582,7 @@ impl<'a> Checker<'a> {
         self.resolve_rests();
         self.check_all_markup();
         self.check_scripts();
+        self.check_param_reaches();
         self.check_reactive_sources();
         self.check_events();
         self.check_policies();

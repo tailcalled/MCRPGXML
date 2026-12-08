@@ -87,9 +87,11 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// Whether component `c`'s `fn build` names its param `name` (by its words: a local of
-    /// the same name in the build would count too), and no `when ... changes` block of it
-    /// may keep the blocks up to date instead (docs/SCRIPT.md, "What a build may read").
+    /// Whether component `c`'s `fn build` reads its param `name`: an expression in the build
+    /// whose name resolved to that param (a local that shadows it doesn't count; a `let`
+    /// computed from it is a read where it is computed). A build with a `when ... changes`
+    /// block may keep its blocks up to date itself (docs/SCRIPT.md, "What a build may read"):
+    /// left to `build`. Reads through other functions are left to `build` too.
     fn build_reads_param(&self, c: CompId, name: &str) -> bool {
         let comp = self.env.comp(c);
         if comp.param(name).is_none() {
@@ -104,17 +106,19 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
-        let text = &self.prog.sources.get(comp.file).text;
-        x.members.iter().any(|m| match m {
-            ast::Member::Fn(f) if f.name.name == "build" => {
-                let body = &text[f.body.span.start as usize..f.body.span.end as usize];
-                mentions_word(body, name)
+        let mut exprs = Vec::new();
+        for m in &x.members {
+            if let ast::Member::Fn(f) = m
+                && f.name.name == "build"
+            {
+                block_exprs(&f.body, &mut exprs);
             }
-            _ => false,
-        })
+        }
+        self.names_param(comp.file, c, name, &exprs)
     }
 
-    /// Whether component `c`'s markup names its param `name` (by its words).
+    /// Whether component `c`'s markup reads its param `name` (an attribute, `{...}`, a
+    /// template, text, an element value in it), by resolved names.
     fn markup_reads_param(&self, c: CompId, name: &str) -> bool {
         let comp = self.env.comp(c);
         if comp.param(name).is_none() {
@@ -123,13 +127,40 @@ impl<'a> Checker<'a> {
         let Some(markup) = self.comp_markup(c) else {
             return false;
         };
-        let span = match markup {
-            Node::Element(e) => e.span,
-            Node::If(i) => i.span,
-            _ => return false,
-        };
-        let text = &self.prog.sources.get(comp.file).text;
-        mentions_word(&text[span.start as usize..span.end as usize], name)
+        let mut exprs = Vec::new();
+        node_exprs(markup, &mut exprs);
+        self.names_param(comp.file, c, name, &exprs)
+    }
+
+    /// Whether an expression in `exprs` (or in one) resolved to param `name` of `c`.
+    fn names_param(&self, file: FileId, c: CompId, name: &str, exprs: &[&ast::Expr]) -> bool {
+        let names = &self.tables[file.0 as usize].names;
+        let mut found = false;
+        for e in exprs {
+            visit_expr(e, &mut |x| {
+                if matches!(names.get(&x.id), Some(super::NameRef::Param(d, p)) if *d == c && p == name)
+                {
+                    found = true;
+                }
+            });
+        }
+        found
+    }
+
+    /// Checks deferred until every name is resolved ([`Self::check_scripts`] resolves the
+    /// builds'): a value reaching a param, which is an error only if the component reads it
+    /// there.
+    pub(super) fn check_param_reaches(&mut self) {
+        for (c, name, build, d) in std::mem::take(&mut self.pending_param_reads) {
+            let reads = if build {
+                self.build_reads_param(c, &name)
+            } else {
+                self.markup_reads_param(c, &name)
+            };
+            if reads {
+                self.error(d);
+            }
+        }
     }
 
     /// A read of an `int` or `real` state in `e` (directly, not through a call), as words
@@ -1315,19 +1346,21 @@ impl<'a> Checker<'a> {
                     .inner(Elem::Item { slot: false })
                     .content()
                 && self.diags[before..].iter().all(|d| !d.is_error())
-                && self.markup_reads_param(*c, &name)
                 && let Some(reads) = self.runtime_read(sc, e)
             {
-                self.error(places::fixed(f, &what, e.span, &reads));
+                let d = places::fixed(f, &what, e.span, &reads);
+                self.pending_param_reads.push((*c, name.clone(), false, d));
             }
             // A number from the state reaching a `build` through a param: the build can't be
             // drawn in every state of it (found by `build` before; user, 2026-12-07).
             if let (TagTarget::Component(c), AttrValue::Expr(e)) = (&info.target, &a.value)
                 && a.name.prefix.is_none()
                 && let Some(read) = self.number_state_read(file, e)
-                && self.build_reads_param(*c, &name)
             {
-                self.error(
+                self.pending_param_reads.push((
+                    *c,
+                    name.clone(),
+                    true,
                     Diagnostic::error(
                         e.span,
                         format!(
@@ -1336,7 +1369,7 @@ impl<'a> Checker<'a> {
                     )
                     .note("a build is drawn in every state of the true/false and enum state it reads, but not of numbers or values computed from them")
                     .note("use an enum for a few states, or keep the blocks up to date with `box.set` in a `when <value> changes` block"),
-                );
+                ));
             }
         }
         // Slot children fill params too.
@@ -2220,16 +2253,65 @@ fn e_holds_elements(expected: Option<&Ty>) -> bool {
 
 /// The outermost expressions of a block's statements, in source order (the statements a
 /// `build` may hold).
-/// Whether `text` has `word` as a name (not part of a longer one, not a member after `.`).
-fn mentions_word(text: &str, word: &str) -> bool {
-    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    text.match_indices(word).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + word.len()..].chars().next();
-        // `x.word` is a member; `0..word` is a range.
-        let member = text[..i].ends_with('.') && !text[..i].ends_with("..");
-        !before.is_some_and(ident) && !member && !after.is_some_and(ident)
-    })
+/// Every expression written in markup `n` (attribute values, `{...}`, template conditions and
+/// ranges, string interpolations), the markup of its element values included.
+fn node_exprs<'a>(n: &'a Node, out: &mut Vec<&'a ast::Expr>) {
+    fn str_exprs<'a>(s: &'a ast::StrLit, out: &mut Vec<&'a ast::Expr>) {
+        for p in &s.parts {
+            if let ast::StrPart::Expr(x) = p {
+                out.push(x);
+            }
+        }
+    }
+    fn expr<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
+        out.push(e);
+        visit_expr(e, &mut |x| {
+            if let ast::ExprKind::Element(el) = &x.kind {
+                element(el, out);
+            }
+        });
+    }
+    fn element<'a>(el: &'a ast::Element, out: &mut Vec<&'a ast::Expr>) {
+        for a in &el.attrs {
+            match &a.value {
+                AttrValue::Expr(e) => expr(e, out),
+                AttrValue::Str(s) => str_exprs(s, out),
+                AttrValue::Flag => {}
+            }
+        }
+        for c in &el.children {
+            node_exprs(c, out);
+        }
+    }
+    match n {
+        Node::Element(el) => element(el, out),
+        Node::Text(s) => str_exprs(s, out),
+        Node::Expr(e) => expr(e, out),
+        Node::For(f) => {
+            expr(&f.iter, out);
+            for c in &f.body {
+                node_exprs(c, out);
+            }
+        }
+        Node::If(i) => {
+            for (c, body) in &i.branches {
+                expr(c, out);
+                for n in body {
+                    node_exprs(n, out);
+                }
+            }
+            for n in i.else_body.iter().flatten() {
+                node_exprs(n, out);
+            }
+        }
+        Node::Pick(p) => {
+            for b in &p.branches {
+                for n in &b.body {
+                    node_exprs(n, out);
+                }
+            }
+        }
+    }
 }
 
 fn block_exprs<'a>(b: &'a ast::Block, out: &mut Vec<&'a ast::Expr>) {
