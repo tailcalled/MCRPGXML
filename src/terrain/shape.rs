@@ -50,8 +50,11 @@ const ROAD_REACH: f32 = 9.0;
 /// The playable strip reaches at most this far either side of the road (besides the room
 /// around what stands there).
 const MAX_REACH: f32 = 32.0;
-/// The road keeps the level it has inside a mountain this far out of each mouth.
-const MOUTH_LEVEL: usize = 12;
+/// The road keeps the level it has inside a mountain this far out of each mouth: a few blocks
+/// (O.6: v4 to v8 kept 12, a level platform before each mouth); what stands there (a portal and
+/// its forecourt) is level through its own footprint (`level_stretches`), and beyond, the land
+/// and the road's relief come in.
+const MOUTH_LEVEL: usize = 4;
 /// Over this many route points away from where something holds the road at a level, the
 /// land's own relief comes in under it (terrain v9: [`free_road`]).
 const FREE_EASE: f32 = 16.0;
@@ -998,6 +1001,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
 
     // --- Detail: eroded-looking noise, scaled by roughness, little on tops or by a held road.
     let mut detailed = base.like(0.0f32);
+    // (And the far terrain's detail each column lacks: by the road it gets less.)
+    let mut lacking = base.like(0.0f32);
     let k_detail = noise::sub(seed, "detail");
     let k_fine = noise::sub(seed, "fine");
     for i in 0..w * d {
@@ -1021,6 +1026,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         h.v[i] += amp * n;
         // (The mountain over an underground stretch stands on the land with this detail.)
         detailed.v[i] = amp * n;
+        lacking.v[i] = (0.8 + 3.5 * rough(i) + 5.0 - amp).max(0.0) * n;
     }
     for (d, l) in detailed.v.iter_mut().zip(&near_land) {
         *d += l;
@@ -1283,6 +1289,13 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let (x, z) = base.xz(i);
         coast_factor(to_sea.v[i], x as f32, z as f32, k_hill)
     };
+    let edge_e = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: (0..w * d).map(|i| strip.v[i] - band_start.v[i]).collect(),
+    };
     let ground = super::cave::Ground {
         dr,
         along: &rf.along,
@@ -1290,6 +1303,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         land: &detailed,
         rise: &rise,
         coast: &coast,
+        edge_e: &edge_e,
+        detail: &lacking,
+        placed: &grid::distance(&occupied),
+        paved: &main.paved,
     };
     super::cave::mountain(&caves, &mut h, &ground, seed);
     lay_road(
