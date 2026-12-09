@@ -304,6 +304,22 @@ pub fn cracked_of(id: &str) -> Option<String> {
     block(format!("cracked_{b}"))
 }
 
+/// For a block that changes by itself over time, the waxed block that looks the same and
+/// doesn't: unwaxed copper that isn't fully oxidized (`copper_bulb` -> `waxed_copper_bulb`,
+/// `exposed_cut_copper_stairs` -> `waxed_exposed_cut_copper_stairs`). Random ticks age such a
+/// block one step (copper -> exposed -> weathered -> oxidized), keeping its other properties,
+/// in any ticking chunk: at the default `random_tick_speed` of 3, about once in 20 to 30
+/// minutes per block with no other copper near it, also in a forceloaded chunk with no player
+/// [JAR: `ChangeOverTimeBlock`; SERVER: docs/research/minecraft-tech.md §31]. Every
+/// such block has a `waxed_` twin in the registry, and the fully oxidized ones don't age.
+pub fn unweathering_of(id: &str) -> Option<String> {
+    let b = base(id);
+    if b.starts_with("waxed_") || b.starts_with("oxidized_") {
+        return None;
+    }
+    block(format!("waxed_{b}"))
+}
+
 /// Whether a block is a stairs block (it has `facing`, `half` and `shape`).
 pub fn is_stairs(id: &str) -> bool {
     base(id).ends_with("_stairs")
@@ -378,6 +394,35 @@ pub fn is_full_cube(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copper_that_ages_has_a_waxed_twin() {
+        assert_eq!(
+            unweathering_of("copper_bulb").as_deref(),
+            Some("waxed_copper_bulb")
+        );
+        assert_eq!(
+            unweathering_of("minecraft:copper_bulb[lit=true]").as_deref(),
+            Some("waxed_copper_bulb")
+        );
+        assert_eq!(
+            unweathering_of("exposed_cut_copper_stairs").as_deref(),
+            Some("waxed_exposed_cut_copper_stairs")
+        );
+        assert_eq!(
+            unweathering_of("copper_block").as_deref(),
+            Some("waxed_copper_block")
+        );
+        assert_eq!(
+            unweathering_of("lightning_rod").as_deref(),
+            Some("waxed_lightning_rod")
+        );
+        // Already waxed, fully oxidized (doesn't age further), or not copper.
+        assert_eq!(unweathering_of("waxed_copper_bulb"), None);
+        assert_eq!(unweathering_of("oxidized_copper_bulb"), None);
+        assert_eq!(unweathering_of("stone"), None);
+        assert_eq!(unweathering_of("lantern"), None);
+    }
 
     #[test]
     fn forms_of_common_materials() {

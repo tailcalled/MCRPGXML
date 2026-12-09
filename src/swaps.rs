@@ -349,6 +349,57 @@ pub fn budget(swaps: &[Swap]) -> Vec<Diagnostic> {
     out
 }
 
+/// Blocks that change by themselves: a warning for a swap that places one (unwaxed copper).
+/// The game ages such a block while its chunk ticks, so the world stops showing the look the
+/// unit placed: `copper_bulb[lit=true]` becomes `exposed_copper_bulb[lit=true]`, and every
+/// change of the state then swaps in a fresh block next to aged ones. The waxed twin looks
+/// the same and never ages.
+pub fn weathering(swaps: &[Swap]) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for s in swaps {
+        // Distinct ids, sorted (deterministic output).
+        let aging: std::collections::BTreeMap<String, String> = s
+            .results
+            .iter()
+            .flatten()
+            .filter_map(|c| {
+                let id = crate::version::families::base(c.state.id());
+                crate::version::families::unweathering_of(id).map(|w| (id.to_string(), w))
+            })
+            .collect();
+        let Some((id, waxed)) = aging.iter().next() else {
+            continue;
+        };
+        let what = match s.unit {
+            Unit::Switch(_) => "this reactive `{% if %}`",
+            Unit::Build(_) => "this build, which reads runtime state,",
+        };
+        let others = if aging.len() > 1 {
+            format!(
+                " (and {})",
+                aging
+                    .keys()
+                    .skip(1)
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            String::new()
+        };
+        out.push(
+            Diagnostic::warning(
+                s.span,
+                format!(
+                    "{what} places `{id}`{others}, which ages by itself (copper turns green over time), so the blocks stop matching the state they show; use `{waxed}`"
+                ),
+            )
+            .note("a waxed copper block looks the same and never ages"),
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +528,28 @@ mod tests {
         assert!(s.is_empty());
         assert_eq!(s.result_of, [0, 0]);
         assert!(budget(&[s]).is_empty());
+    }
+
+    /// The gallery's bulb (`copper_bulb`, lit when the state is true) warns; its waxed twin and
+    /// a unit without copper don't.
+    #[test]
+    fn unwaxed_copper_in_a_swap_warns() {
+        let bulb = |unlit: &str, lit: &str| {
+            let p = BlockPos::new(0, 70, 0);
+            Drawn {
+                base: [(p, cell(unlit))].into_iter().collect(),
+                variants: vec![None, Some([(p, cell(lit))].into_iter().collect())],
+            }
+        };
+        let swap = |d: &Drawn| diff(Unit::Build(0), Path::default(), span(), 0, d, &|_| false);
+        let d = weathering(&[swap(&bulb("copper_bulb", "copper_bulb[lit=true]"))]);
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].is_error());
+        assert!(d[0].message.contains("`copper_bulb`"), "{d:?}");
+        assert!(d[0].message.contains("use `waxed_copper_bulb`"), "{d:?}");
+        let waxed = bulb("waxed_copper_bulb", "waxed_copper_bulb[lit=true]");
+        assert!(weathering(&[swap(&waxed)]).is_empty());
+        assert!(weathering(&[swap(&drawn())]).is_empty());
     }
 
     #[test]

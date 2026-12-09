@@ -1,0 +1,34 @@
+// Copper that ages by itself (docs/research/minecraft-tech.md §31): an unwaxed copper bulb in a
+// forceloaded chunk with no player turns green; a waxed one, and a reactive bulb, keep their look.
+// At the default random_tick_speed a step takes about 27 minutes on average, which made the
+// gallery's bulb check fail now and then; the game rule makes it certain:
+//     scripts/smoke-test.sh --map tests/maps/weathering_probe.rml \
+//         --run 'gamerule random_tick_speed 4096' --call weathering_probe:weathering_probe/light \
+//         --expect 'if block {pos:plain} minecraft:oxidized_copper_bulb[lit=true]' \
+//         --expect 'if block {pos:waxed} minecraft:waxed_copper_bulb[lit=true]' \
+//         --expect 'if block {swap:lamp} {swap:lamp:1}'
+// The first expect waits until the plain bulb has aged all the way; by then an unwaxed reactive
+// bulb would have aged too, and the last expect would never pass.
+component weathering_probe() {
+    <map title="Weathering Probe">
+        <area length={12}>
+            <copper_lamp id="plain" of="copper_bulb[lit=true]"/>
+            <copper_lamp id="waxed" of="waxed_copper_bulb[lit=true]"/>
+            <switched_lamp ref="lamp" lit={shining}/>
+        </area>
+    </map>
+
+    state shining: bool = false;
+
+    fn light() { shining = true; }
+}
+
+// One block, as given.
+component copper_lamp(of: Block) -> Prop {
+    fn build(box: Box) { box.set(0, 0, 0, of); }
+}
+
+// A bulb that is lit while `lit` is true, like the gallery's `bulb` (a reactive build).
+component switched_lamp(lit: bool) -> Prop {
+    fn build(box: Box) { box.set(0, 0, 0, if lit { "waxed_copper_bulb[lit=true]" } else { "waxed_copper_bulb" }); }
+}
