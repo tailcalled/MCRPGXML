@@ -1641,3 +1641,26 @@ its sections (after a `setblock` in it), and its `status` and every section's bi
 bit for bit as we wrote them. The server logs nothing when it data-fixes a chunk, so "no upgrade" rests on that
 round trip and on every stamp (`level.dat`, SavedData files, chunks, entity chunks, structure templates) being
 5136.
+
+## 31. Unwaxed copper ages by itself, also with no player near (2026-12-09) [JAR, SERVER]
+
+Every unwaxed copper block that isn't fully oxidized (`copper_bulb`, `cut_copper_stairs`, `copper_door`,
+`lightning_rod`, `exposed_*`, `weathered_*`, ...) takes random ticks and ages one step per change
+(copper -> exposed -> weathered -> oxidized), keeping its other properties: a lit `copper_bulb` becomes a lit
+`exposed_copper_bulb` [JAR `ChangeOverTimeBlock.changeOverTime`: a random tick ages it with chance
+0.0569 times `getNextState`'s roll, which is 0.75 for unaffected copper with no other copper within Manhattan
+distance 4, and no change at all while such a neighbour is younger]. At the default `random_tick_speed` of 3 a
+block gets a random tick about every 1365 game ticks, so one step takes about 32 000 ticks (some 27 minutes) on
+average; the chance of a step within two minutes is about 7 %.
+
+Forceloaded chunks tick like chunks near a player: the `forced` ticket type carries the simulation flag
+[JAR `TicketType`: `forced` registered with flags 15], and random ticks run in every simulation chunk
+(`ServerChunkCache.tickChunks` -> `ChunkMap.forEachBlockTickingChunk` -> `DistanceManager.forEachEntityTickingChunk`).
+[SERVER, 26.4] A one-area map with a `copper_bulb[lit=true]`, forceloaded by the smoke test with no player
+online and `random_tick_speed` 4096, showed `oxidized_copper_bulb[lit=true]` within the check's two minutes.
+(On the whole gallery the same game rule slows the server to a crawl, about 6800 forced chunks, so the bulb
+there didn't change in two minutes: a test of ageing needs a small map.)
+
+Waxed copper (`waxed_*`) has no random ticks and never ages. A block the compiler means to keep its look, above
+all one a reactive unit places and the smoke test checks, should be waxed; the compiler warns when a reactive
+unit places unwaxed copper (`swaps::weathering`, ids from `version::families::unweathering_of`).

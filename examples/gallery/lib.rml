@@ -125,8 +125,9 @@ component labelled(text: text, children: [Prop] = []) {
 }
 
 // A lamp that is lit while something is so: `<labelled text="Somebody is in"><bulb lit={...}/></labelled>`.
+// Waxed: a plain copper bulb turns green by itself over time and stops matching what it shows.
 component bulb(lit: bool) -> Prop {
-    fn build(box: Box) { box.set(0, 0, 0, if lit { "copper_bulb[lit=true]" } else { "copper_bulb" }); }
+    fn build(box: Box) { box.set(0, 0, 0, if lit { "waxed_copper_bulb[lit=true]" } else { "waxed_copper_bulb" }); }
 }
 
 // A column that shows a number, on a foot of its own: as many blocks as `height`, at most `most`. Its

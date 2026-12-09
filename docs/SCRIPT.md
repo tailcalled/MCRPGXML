@@ -469,6 +469,14 @@ next to a changed block never starts to flow, and the blocks keep exactly the st
 compiler drew, as in the initial world (fences and stairs are drawn connected by the compiler,
 not by the game). Light is still updated.
 
+A unit's blocks should keep the look they were placed with, so the compiler warns when a unit places
+unwaxed copper (`swaps::weathering`): random ticks age it (`copper_bulb[lit=true]` becomes
+`exposed_copper_bulb[lit=true]`, about once in 27 minutes, in forceloaded chunks too), and the
+next change puts a fresh block beside aged ones. The waxed twin looks the same and never ages
+(minecraft-tech.md §31). The gallery's `bulb` was unwaxed and its smoke check failed about once in
+ten runs, whenever the bulb aged in the minute or two between its swap and the check;
+`tests/maps/weathering_probe.rml` makes the ageing certain ("Testing").
+
 **Waterlogging.** `place template` always applies waterlogging (the command can't turn it
 off) [JAR, minecraft-tech.md §24]: a waterloggable block it places dry comes out
 *waterlogged* if the block it replaced held water, or if a water source it didn't place stands
@@ -2769,6 +2777,13 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
       --run reload \
       --expect 'if score #first_load.q first_load.state matches 1 if score #first_load.n first_load.state matches 12' \
       --expect 'if score #sys.frames first_load.var matches 0'
+  # Copper that ages (tests/maps/weathering_probe.rml): with random ticks sped up, a plain copper
+  # bulb oxidizes all the way while the waxed one and the reactive (waxed) bulb keep their look.
+  scripts/smoke-test.sh --map tests/maps/weathering_probe.rml \
+      --run 'gamerule random_tick_speed 4096' --call weathering_probe:weathering_probe/light \
+      --expect 'if block {pos:plain} minecraft:oxidized_copper_bulb[lit=true]' \
+      --expect 'if block {pos:waxed} minecraft:waxed_copper_bulb[lit=true]' \
+      --expect 'if block {swap:lamp} {swap:lamp:1}'
   ```
 
   `begin` also `spawn_near`s a shade under `{% if dark %}`, and `dawn` makes it go (the

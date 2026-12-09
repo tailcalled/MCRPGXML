@@ -724,6 +724,7 @@ fn compile_on(
     );
     diags.extend(r.diagnostics.iter().cloned());
     diags.extend(crate::swaps::budget(&r.swaps));
+    diags.extend(crate::swaps::weathering(&r.swaps));
     if errors(&diags) {
         return Err(diags);
     }
