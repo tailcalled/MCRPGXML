@@ -2517,7 +2517,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit",{box:pips_house}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Pip",limit=1] {NoAI:1b,Invulnerable:1b}' \
       --expect 'if score #barmax last_lamplighter.var matches 12000' \
-      --expect 'if entity @e[type=minecraft:zombie,name="Murk Shade"]' \
+      --expect 'if entity @e[type=minecraft:husk,name="Murk Shade"]' \
       --expect 'if data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] {Health:40.0f}' \
       --expect 'unless data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] {NoAI:1b}' \
       --expect 'if data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]' \
@@ -2546,7 +2546,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
       --expect 'if score #last_lamplighter/map/mirefen/marsh/area/mire_chapel/chapel/building/floor/nave/room/murk_shade/if/case1/spawner.n last_lamplighter.state matches 3' \
       --expect 'if score #last_lamplighter/map/mirefen/marsh/area/mire_chapel/chapel/building/floor/nave/room/murk_shade/if.shown last_lamplighter.state matches 1' \
       --expect 'unless entity @e[tag=last_lamplighter.sp.last_lamplighter.map.mirefen.marsh.area.mire_chapel.chapel.building.floor.nave.room.murk_shade.if.case1.spawner]' \
-      --expect 'unless entity @e[type=minecraft:zombie,name="Murk Shade",{box:mire_chapel}]' \
+      --expect 'unless entity @e[type=minecraft:husk,name="Murk Shade",{box:mire_chapel}]' \
       --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds' \
       --run 'execute store success score #locked0 last_lamplighter.var if data block {pos:oswins_chest} lock' \
       --run 'scoreboard players set #last_lamplighter/map/emberwick/area/hill/village/area/chandlery/building/floor/workshop/room/oswins_chest.lock last_lamplighter.state 0' \
