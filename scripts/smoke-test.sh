@@ -28,6 +28,8 @@
 # `{swap:SUFFIX:R}` that block in its look R, e.g. 'if block {swap:lamp_post} {swap:lamp_post:1}',
 # and `{swaplook:SUFFIX:R}` a condition that every block the unit changes shows look R (block
 # states included), e.g. --expect '{swaplook:hall_floor:1}' (checked in parts of 64 blocks).
+# `{fog:SUFFIX:F:D}` is a block at the ground of the area with fog whose path ends in SUFFIX and
+# its biome at fog step F and dark step D, e.g. --expect 'if biome {fog:lane:6:3}'.
 # With --debug the map is built with its debug book (`rmlc build --debug`), and `{debug:LABEL}`
 # is the function of the book's line LABEL, `{debugat:LABEL}` where its teleport goes, e.g.
 #   --run 'execute as @e[tag=probe] run function {debug:fen_shrine}'
@@ -179,6 +181,25 @@ at_chest() {
         local lv="SWAP_${found}_LOOK_${look}"
         [[ -n "${!lv:-}" ]] || fail "$whole: the unit has no look $look"
         t="${t//"$whole"/${!lv}}"
+    done
+    # `{fog:SUFFIX:F:D}`: a block at the ground of the area with fog whose path ends in SUFFIX,
+    # and the biome it has at fog step F and dark step D (its base biome at 0 and 0), e.g.
+    # --expect 'if biome {fog:lane:6:3}'.
+    while [[ "$t" =~ \{fog:([^}:]+):([0-9]+):([0-9]+)\} ]]; do
+        local whole="${BASH_REMATCH[0]}" suffix="${BASH_REMATCH[1]}" f="${BASH_REMATCH[2]}" d="${BASH_REMATCH[3]}" k found=
+        for ((k = 0; k < ${FOGS:-0}; k++)); do
+            local pv="FOG_$k"
+            if [[ "${!pv}" == *"$suffix" ]]; then found=$k; break; fi
+        done
+        [[ -n "$found" ]] || fail "$whole used, but the build report has no area with fog ending in $suffix"
+        local at="FOG_${found}_AT" base="FOG_${found}_BASE" biome
+        if [[ "$f$d" == 00 ]]; then
+            biome="${!base}"
+        else
+            biome="${!base}"
+            biome="$NAMESPACE:fog/${biome#minecraft:}/f${f}_d${d}"
+        fi
+        t="${t//"$whole"/${!at} $biome}"
     done
     printf '%s' "$t"
 }

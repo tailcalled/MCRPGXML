@@ -116,6 +116,16 @@ while read -r b; do
     echo "$b $t${m:+ $m}"
 done <"$OUT_DIR/biomes.txt" >"$OUT_DIR/biome_temperatures.txt"
 [[ -s "$OUT_DIR/biome_temperatures.txt" ]] || fail "no biome temperatures found in $INNER"
+# Each biome's settings as one line of compact JSON, without its `features` and `carvers` (worldgen
+# only): a fog biome copies them and sets its own fog and sky (src/version/biomes.rs).
+{
+    echo "# Settings of every $VERSION biome, from the vanilla data pack (scripts/gen-registries.sh; do not edit)."
+    echo "# Format: biome {json without features and carvers}"
+    while read -r b; do
+        echo "$b $(unzip -p "$INNER" "data/minecraft/worldgen/biome/$b.json" | jq -cS 'del(.features, .carvers)')"
+    done <"$OUT_DIR/biomes.txt"
+} >"$OUT_DIR/biome_settings.txt"
+(( $(grep -vc '^#' "$OUT_DIR/biome_settings.txt") == $(wc -l <"$OUT_DIR/biomes.txt") )) || fail "biome_settings.txt is incomplete"
 
 for f in "$OUT_DIR"/*.txt; do echo "   $(wc -l <"$f") $(basename "$f")"; done
 echo "== wrote $OUT_DIR"

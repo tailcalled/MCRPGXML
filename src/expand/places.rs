@@ -121,6 +121,8 @@ impl Walk<'_> {
     ) {
         match sink {
             Sink::Fixed(f) => self.out.push(places::fixed(f, what, at, &reads(r))),
+            // Followed as it is (an area's fog): the script compiler lowers the value itself.
+            s if s.follows_any_number() => {}
             _ => {
                 let mut d = Decisions::default();
                 match d.value(v, self.init) {

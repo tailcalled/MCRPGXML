@@ -79,6 +79,7 @@ component gallery() {
         // ----- Things that follow the state -----
         <topic id="living_places" style={living_green} title="Living places"
                about="Nothing here is moved by code that moves it. Each thing says what it is while something else is so, and the map keeps it true.">
+            <fog_bank/>
             <levers_and_doors/>
             <taking_turns/>
             <nested/>

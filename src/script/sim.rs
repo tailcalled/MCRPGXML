@@ -107,6 +107,10 @@ pub struct Sim {
     pub blocks: BTreeMap<(i32, i32, i32), String>,
     /// The pack's advancements (JSON), for [`Sim::use_block`].
     pub advancements: BTreeMap<String, String>,
+    /// Biomes `fillbiome` set, per 4x4x4 cell (x, y, z divided by 4): every cell of its box, its
+    /// `replace` filter not modelled (the fog's boxes hold only cells of the filter's family). A
+    /// cell nothing set has no biome: `execute if biome` there fails.
+    pub biomes: BTreeMap<(i32, i32, i32), String>,
 }
 
 /// Whether block `b` (`minecraft:lever[face=floor,powered=true]`) is what predicate `p` asks for: the
@@ -1216,6 +1220,32 @@ impl Sim {
                 self.log.push(format!("{who_name}: {line}"));
                 Flow::Next(Some(1))
             }
+            [
+                "fillbiome",
+                x0,
+                y0,
+                z0,
+                x1,
+                y1,
+                z1,
+                biome,
+                "replace",
+                _filter,
+            ] => {
+                let n = |a: &str| a.parse::<i32>().unwrap();
+                let (a, b) = ((n(x0), n(y0), n(z0)), (n(x1), n(y1), n(z1)));
+                let c = |v: i32| v.div_euclid(4);
+                for x in c(a.0.min(b.0))..=c(a.0.max(b.0)) {
+                    for y in c(a.1.min(b.1))..=c(a.1.max(b.1)) {
+                        for z in c(a.2.min(b.2))..=c(a.2.max(b.2)) {
+                            self.biomes.insert((x, y, z), biome.to_string());
+                        }
+                    }
+                }
+                let who_name = self.name(who);
+                self.log.push(format!("{who_name}: {line}"));
+                Flow::Next(Some(1))
+            }
             ["fill", x0, y0, z0, x1, y1, z1, block] => {
                 let n = |a: &str| a.parse::<i32>().unwrap();
                 let (a, b) = ((n(x0), n(y0), n(z0)), (n(x1), n(y1), n(z1)));
@@ -1497,8 +1527,9 @@ impl Sim {
                             args.push(toks.next().unwrap());
                             args.push(toks.next().unwrap());
                         }
-                        // `if block <x> <y> <z> <predicate>`: the blocks in [`Sim::blocks`].
-                        "block" => {
+                        // `if block <x> <y> <z> <predicate>`: the blocks in [`Sim::blocks`], and
+                        // `if biome <x> <y> <z> <biome>`: the cells in [`Sim::biomes`].
+                        "block" | "biome" => {
                             for _ in 0..4 {
                                 args.push(toks.next().unwrap());
                             }
@@ -1743,6 +1774,13 @@ impl Sim {
                 }
             }
             "entity" => !self.selector(args[0], cx).is_empty(),
+            "biome" => {
+                let c = |s: &str| s.parse::<i32>().unwrap().div_euclid(4);
+                self.biomes
+                    .get(&(c(args[0]), c(args[1]), c(args[2])))
+                    .map(String::as_str)
+                    == Some(args[3])
+            }
             // Every chunk is loaded in tests unless one says otherwise.
             "loaded" => {
                 let c = |s: &str| s.parse::<i32>().unwrap().div_euclid(16);

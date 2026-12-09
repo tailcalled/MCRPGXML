@@ -28,7 +28,7 @@ pub const RETRY: &str = "sys/reactive/retry";
 /// What the retry timer's function says it does.
 pub fn retry_what() -> String {
     format!(
-        "Every {RETRY_TICKS} ticks while armed: changes waiting for their chunks to load (reactive `{{% if %}}`s and builds, re-applied values, locks, `box` writes)."
+        "Every {RETRY_TICKS} ticks while armed: changes waiting for their chunks to load (reactive `{{% if %}}`s and builds, re-applied values, locks, `box` writes, fog)."
     )
 }
 
@@ -56,6 +56,8 @@ pub enum Part {
     Box,
     /// Locked doorways.
     Door,
+    /// Fog that follows the state (its pieces whose chunks weren't loaded).
+    Fog,
 }
 
 /// Not loaded yet: marks `pending` and arms the retry; under `cond` (an `execute`

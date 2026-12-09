@@ -1562,3 +1562,10 @@ and it is an error on anything that takes none.
 - Items as the game sees them: `has(honey_bottle)` (and `count`, `holds`, `take`) counts every honey bottle, item
   components made of one included; an item component counts the ones built on it; `honey_bottle.vanilla` is the strict
   match (an error on an item component).
+
+2026-12-08, **fog** (user; **applied**, docs/proposals/fog.md, docs/SCRIPT.md "Fog", docs/reference.md): `<area>` takes
+`fog: real = 0.0` and `dark: real = 0.0`, 0 (clear) to 1 (the heaviest), plain params; a value may follow the state. Drawn
+as biomes of the map's datapack (registry content: singleplayer warns about experimental settings, `rmlc build` notes it); a
+map without fog has none. No resource pack.
+- Decided here: 8 steps each; `dark` sets the sky and its fog, never the fog's distances; the areas inside a foggy area share
+  its fog unless they set their own; a constant outside 0..1 is an error, a value that follows the state is clamped.

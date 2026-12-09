@@ -722,6 +722,7 @@ they land), nor are inherited properties.
 | a container's `locked` | re-apply: rewritten when it changes and when loaded |
 | a lever's `powered`; a door's, trapdoor's or fence gate's `open` | re-apply: rewritten when it changes and when loaded |
 | a block's other settings (`loot`) | fixed: **error** |
+| an area's `fog` and `dark` (any number: rounded to steps) | re-apply: rewritten when it changes and when loaded |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 
 (The table is tested against `places::table()`; adding a place means declaring its sink there.)
@@ -1412,6 +1413,80 @@ changes the block and fires the advancements by position and id, as read in the 
 gallery's `levers_and_doors`, `on_and_off` and `keys`: a block set as a hand would leave it and
 `.click` run; the advancements load, and their condition holds at the block.] **Needs a client**: a
 real click.
+
+## Fog
+
+(User, 2026-12-08; docs/proposals/fog.md; LANGUAGE.md decision log, "fog".) `src/fog.rs` (the plan),
+`src/script/fog.rs` (the runtime), `src/version/biomes.rs` (the biomes). `<area fog={...} dark={...}>`: how thick
+the area's fog is and how dark its sky, each a `real` from 0 (clear) to 1 (the heaviest). Plain params, not
+inherited properties; a value may follow the state like any re-applied value (`fog={murk / 8.0}`), and any number
+is followed (not only a choice between values known when compiled). A constant outside 0..1 is an error; a value
+that follows the state is clamped.
+
+**How the game draws it.** Fog is an environment attribute of the biome at the camera, averaged over the biomes
+round it (so an edge blends over about 20 blocks, up and down too) [JAR; experiments/fog, G.5]. So each value is
+rounded to one of **8 steps** above clear (`fog::step`: `round(clamp(v, 0, 1) * 8)`, halves up), and every
+(base biome, fog step, dark step) the map can reach is a **biome** of the map's datapack,
+`<ns>:fog/<base>/f<fog>_d<dark>`: a copy of the vanilla base biome's settings (grass, water, temperature, music,
+`data/26.4/biome_settings.txt`) with its fog and sky set:
+
+| step | fog start - end (blocks) | fog colour | dark: sky colour | sky and cloud fog end (blocks) |
+|---|---|---|---|---|
+| 0 | the base's | the base's | the base's | the base's |
+| 1 | 16 - 96 | `#c4c9cf` | `#9aa3ad` | 192 |
+| 2 | 12 - 79 | `#c2c7cc` | `#8a929c` | 158 |
+| 3 | 9 - 65 | `#bfc4ca` | `#7a828a` | 129 |
+| 4 | 7 - 53 | `#bdc2c7` | `#6a7179` | 106 |
+| 5 | 5 - 43 | `#bbc0c5` | `#5a6067` | 87 |
+| 6 | 4 - 36 | `#b9bec2` | `#4a4f56` | 71 |
+| 7 | 3 - 29 | `#b6bbc0` | `#3a3f44` | 59 |
+| 8 | 2 - 24 | `#b4b9bd` | `#2a2e33` | 48 |
+
+The fog runs from the experiment's light fog (16-96) to its heavy one (2-24), which the user saw in the game, each
+step a fifth or so nearer than the last; `dark` never changes the fog's distances. Eight steps: fewer would show as
+jumps when the fog rolls in a step at a time, more would multiply the biomes (an area whose fog and dark both follow
+the state needs 80 per base biome). **Unverified in a client**: the dark column (chosen; the experiment matched the
+sky to the fog instead) and how steps 2 to 7 look.
+
+**Which blocks.** An area paints the 4x4 biome columns its box overlaps, from 8 blocks under its lowest ground to
+32 over the highest place anything stands (per chunk, `fog::BELOW`, `fog::ABOVE`). The areas inside it are fogged
+with it unless one sets its own `fog` or `dark` (the innermost wins). The base biome is whatever the ground painted
+there, so an area on the border of two biomes gets both families.
+
+**Built.** The initial steps are painted into the chunks rmlc writes (`fog::paint`, after realize). A map with no
+`fog` or `dark` (or only at step 0) gets nothing: no biome, no tag, the world as before. One that has them defines
+biomes, which is **registry content**: singleplayer shows the experimental-settings warning every time the world is
+opened (a server shows none; experiments/fog, "The experimental-settings warning"), and `rmlc build` says so once:
+"note: this map defines biomes (for fog), so singleplayer shows an experimental-settings warning when opening it".
+No resource pack.
+
+**At runtime** (only for a value that follows the state):
+- `<area>.fog.follow` watches what the values read (as any re-applied value). It computes each (hundredths), rounds
+  it to its step with one `matches` range per step (`fog::step_range`), and when a step changed notes both
+  (`#<area>.fog.f`, `.d`, and in storage `<ns>:fog` for the macros), counts up the area's generation (`.gen`) and
+  schedules `<area>.fog.step` for the next tick.
+- `<area>.fog.step` repaints **2 chunks a tick** (`script::fog::CHUNKS_PER_TICK`: one `fillbiome` costs about 6 ms a
+  chunk; the experiment's wipe at 2 a tick kept the worst tick near 31 ms): each piece (the area's part of one chunk)
+  whose generation (`.p<i>`) isn't the area's, in order (west to east), whose chunk is loaded. Out of budget, it runs
+  again the next tick; pieces left whose chunks aren't loaded set `.pending` and the retry runs it every second until
+  they are ("Timers"). Nothing is forceloaded. **A later change wins**: it counts the generation up again, so a piece
+  painted with older steps is painted again.
+- A piece paints each of its boxes once per base biome found there: `fillbiome <box> <biome> replace
+  #<ns>:fog/<base>` (the tag holds the base and its fog biomes, so each cell keeps its family); the base itself
+  when both steps are 0, else a macro with the steps. Each box is at most 32768 blocks, the default
+  `max_block_modifications` (a chunk's column is cut into slabs of up to 128 blocks), so the game rule stays as it is.
+- On load, `<area>.fog.init` sets what has no value yet (the initial steps, every piece at generation 0) and starts a
+  step, so a repaint the server stopped in goes on; then `follow` runs once.
+
+Cost: nothing while nothing changes. A change costs the value and its 9 `matches`, then for about `pieces / 2`
+ticks two lines per piece and two chunks' `fillbiome`s.
+
+Tests: `fog::tests` (steps and their ranges, boxes within the limit), `version::biomes::tests` (the base's settings
+kept, fog and sky set, `dark` never touching the fog's distances, every vanilla biome readable), `fog_tests` (no
+biomes without fog, a fixed fog painted when built with its one biome and the note, the error, the repaint two
+chunks a tick, a later change winning, an unloaded chunk painted once loaded, an inner area's own fog). [SERVER]
+`tests/maps/fog_probe.rml` (the biome at a point changes after the state does, `execute if biome`), and the
+gallery's `fog_bank`. **Needs a client**: the look.
 
 ## Locked containers
 
@@ -2524,6 +2599,17 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
   # shows the drained look, whole states included: the steps not waterlogged, no water left.
   # Oswin's chest is built locked; its lock's writer with the score at 0 (what Mira's "We're going
   # after him" runs: `#oswins_chest.locked = false;`) removes the lock, and with 1 puts it back.
+  # Fog (tests/maps/fog_probe.rml): a fixed fog painted when built, and one that follows the state
+  # repainted with `fillbiome` when it changes, and back (`execute if biome`; "Fog").
+  scripts/smoke-test.sh --map tests/maps/fog_probe.rml \
+      --call fog_probe:fog_probe/thicken \
+      --run 'schedule function fog_probe:fog_probe/lift 300t' \
+      --expect 'if biome {fog:still:4:0}' \
+      --expect 'if score #fog_probe/map/lane.fog.f fog_probe.state matches 6' \
+      --expect 'if biome {fog:lane:6:3}' \
+      --expect 'if score #fog_probe/map/lane.fog.f fog_probe.state matches 0' \
+      --expect 'if biome {fog:lane:0:0}' \
+      --expect 'if score #fog_probe/map/lane.fog.pending fog_probe.state matches 0'
   # Reactive entities, nested switch state, trades, give, `when` blocks and records
   # (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \

@@ -35,6 +35,11 @@ pub struct BuildReport {
     pub ground_max: BlockPos,
     /// The map's areas along the route: path, min corner, max corner.
     pub areas: Vec<(String, BlockPos, BlockPos)>,
+    /// Areas with fog: path, a block in one of its cells at the ground, and that cell's base
+    /// biome (`crate::fog::Planned::sample`).
+    pub fog: Vec<(String, BlockPos, String)>,
+    /// Notes `rmlc build` prints with the summary (the fog's biomes).
+    pub notes: Vec<String>,
     pub drawn: Vec<realize::Drawn>,
     /// `box.mark`s: "path:name" and position.
     pub marks: Vec<(String, BlockPos)>,
@@ -230,6 +235,8 @@ impl BuildReport {
             debug: script.debug.clone(),
             late: 0,
             dropped: Vec::new(),
+            fog: Vec::new(),
+            notes: Vec::new(),
         }
         .originals_first()
     }
@@ -408,6 +415,21 @@ impl BuildReport {
                 text(&mut s, &format!("SWAP_{i}_LOOK_{r}"), look);
             }
         }
+        // `FOG_<i>`: an area with fog, a block in it at the ground (`x y z`) and that block's
+        // base biome, for the smoke test's `{fog:<path suffix>:<fog step>:<dark step>}`. Only
+        // for a map with fog.
+        if !self.fog.is_empty() {
+            let _ = writeln!(s, "FOGS={}", self.fog.len());
+        }
+        for (i, (path, at, base)) in self.fog.iter().enumerate() {
+            text(&mut s, &format!("FOG_{i}"), path);
+            text(
+                &mut s,
+                &format!("FOG_{i}_AT"),
+                &format!("{} {} {}", at.x, at.y, at.z),
+            );
+            text(&mut s, &format!("FOG_{i}_BASE"), base);
+        }
         s
     }
 
@@ -455,6 +477,9 @@ impl BuildReport {
                 "  reactive {} {}: {} variant(s), {} look(s), {} block(s) in {} chunk(s), {} template(s)",
                 w.kind, w.path, w.variants, w.results, w.blocks, w.chunks, w.templates
             );
+        }
+        for n in &self.notes {
+            let _ = writeln!(s, "note: {n}");
         }
         s
     }
@@ -705,11 +730,14 @@ fn compile_on(
     diags.extend(switches.diagnostics.iter().cloned());
     // `{% pick %}`s in runtime text draw on from the bags after builds and attachments.
     let bags = builder.into_bags();
+    // Areas with fog or darkness (docs/SCRIPT.md, "Fog").
+    let (fog_areas, fog_diags) = crate::fog::areas(&layout, &initial);
+    diags.extend(fog_diags);
     let script = crate::script::compile(
-        checked, root, &initial, &layout, &switches, &builds, &ns, opts, bags,
+        checked, root, &initial, &layout, &switches, &builds, &ns, opts, bags, &fog_areas,
     );
     diags.extend(script.diagnostics.iter().cloned());
-    let r = realize::realize_with(
+    let mut r = realize::realize_with(
         &layout,
         &builds,
         &initial,
@@ -724,10 +752,24 @@ fn compile_on(
     );
     diags.extend(r.diagnostics.iter().cloned());
     diags.extend(crate::swaps::budget(&r.swaps));
+    // The fog's biomes, over the ground realize painted.
+    let (fog, fog_diags) = crate::fog::paint(&mut r.world, ground, &fog_areas, &ns);
+    diags.extend(fog_diags);
     if errors(&diags) {
         return Err(diags);
     }
     let mut report = BuildReport::new(&layout, &r, &title, &script);
+    report.fog = fog
+        .areas
+        .iter()
+        .filter_map(|a| {
+            let (at, base) = a.sample.clone()?;
+            Some((a.path.to_string(), at, base))
+        })
+        .collect();
+    if fog.defines_biomes() {
+        report.notes.push(crate::fog::NOTE.to_string());
+    }
     (report.late, report.dropped) = (late_count, dropped);
     // Bound items put into containers come back out: one check per container block built.
     let bound_boxes = if script.bound {
@@ -770,6 +812,23 @@ fn compile_on(
     }
     // Signs that follow the state, written where realize drew them.
     for (f_id, f) in crate::script::sinks::sign_functions(&names, &script.signs, &r.signs) {
+        pack.add_function(f_id, f);
+    }
+    // Fog: the biomes it needs, and the repaint of what follows the state.
+    let (biomes, tags) = fog.biomes(&ns);
+    for (id, json) in biomes {
+        match crate::datapack::ResourceId::parse(&id) {
+            Ok(id) => pack.add_biome(id, json),
+            Err(e) => diags.push(Diagnostic::error(root.span, format!("internal: {e}"))),
+        }
+    }
+    for (id, values) in tags {
+        match crate::datapack::ResourceId::parse(&id) {
+            Ok(id) => pack.add_biome_tag(id, values),
+            Err(e) => diags.push(Diagnostic::error(root.span, format!("internal: {e}"))),
+        }
+    }
+    for (f_id, f) in crate::script::fog::functions(&names, &script.fog, &fog.areas) {
         pack.add_function(f_id, f);
     }
     // Blocks with a state of their own: as realize drew them, in either state.

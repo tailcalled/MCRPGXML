@@ -1,0 +1,26 @@
+// Fog that follows the state, on the real server (docs/SCRIPT.md, "Fog"): `thicken` raises the
+// murk to 6 (fog step 6, dark step 3), and the biome at the lane's ground changes with it; `lift`,
+// 300 ticks later, puts it back to clear: the base biome again. A second area keeps a fixed fog,
+// painted when built. (The smoke test runs every call first, then waits for each condition in turn.)
+//     scripts/smoke-test.sh --map tests/maps/fog_probe.rml \
+//         --call fog_probe:fog_probe/thicken \
+//         --run 'schedule function fog_probe:fog_probe/lift 300t' \
+//         --expect 'if biome {fog:still:4:0}' \
+//         --expect 'if score #fog_probe/map/lane.fog.f fog_probe.state matches 6' \
+//         --expect 'if biome {fog:lane:6:3}' \
+//         --expect 'if score #fog_probe/map/lane.fog.f fog_probe.state matches 0' \
+//         --expect 'if biome {fog:lane:0:0}' \
+//         --expect 'if score #fog_probe/map/lane.fog.pending fog_probe.state matches 0'
+component fog_probe() {
+    <map title="Fog Probe" biome="plains">
+        <area ref="lane" length={40} fog={murk / 8.0} dark={murk / 16.0}>
+            <oak_sign side="left"/>
+        </area>
+        <area ref="still" length={24} fog={0.5}/>
+    </map>
+
+    state murk: int = 0;
+
+    fn thicken() { murk = 6; }
+    fn lift() { murk = 0; }
+}

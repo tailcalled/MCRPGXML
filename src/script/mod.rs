@@ -44,6 +44,9 @@ mod entities;
 mod entity_tests;
 pub mod events;
 pub mod flow;
+pub mod fog;
+#[cfg(test)]
+mod fog_tests;
 pub mod frames;
 pub mod held;
 #[cfg(test)]
@@ -179,6 +182,8 @@ pub struct Script {
     pub moving: Vec<moving::MovingBlock>,
     /// Doorways scripts lock: after realize, [`doors::door_functions`] writes their looks.
     pub doors: Vec<doors::DoorSink>,
+    /// Areas whose fog follows the state: after realize, [`fog::functions`] writes their repaint.
+    pub fog: Vec<fog::FogSink>,
     pub state_objective: String,
     pub var_objective: String,
     /// The debug book's lines (`rmlc build --debug`; empty otherwise).
@@ -225,8 +230,10 @@ pub fn compile<'a>(
     ns: &str,
     opts: &crate::compile::Options,
     bags: crate::expand::Bags,
+    fog: &[crate::fog::FogArea],
 ) -> Script {
     let mut c = Compiler::new(checked, root, initial, layout, switches, builds, ns, bags);
+    c.fog_areas = fog.to_vec();
     c.choices = opts.choices;
     if opts.debug {
         let title = match layout.root.inst.attr("title").map(|a| &a.value) {
@@ -428,6 +435,12 @@ pub struct Compiler<'a> {
     pub hand_clicks: Vec<moving::HandClick>,
     /// Doorways `lock_doors()`/`unlock_doors()` change, in the order first met ([`doors`]).
     pub doors: Vec<doors::DoorSink>,
+    /// The areas with fog or darkness ([`crate::fog::areas`]).
+    pub fog_areas: Vec<crate::fog::FogArea>,
+    /// Those whose fog follows the state, with their values as IR (`None`: a fixed one) ([`fog`]).
+    pub fog_values: BTreeMap<Path, (crate::fog::FogArea, Vec<Option<ValFn>>)>,
+    /// What [`fog::functions`] writes after realize.
+    pub fog_sinks: Vec<fog::FogSink>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
     /// when the runtime can't watch them (an error was reported).
     pub build_conds: Vec<Option<Vec<(ValFn, i32)>>>,
@@ -562,6 +575,9 @@ impl<'a> Compiler<'a> {
             moving_values: BTreeMap::new(),
             hand_clicks: Vec::new(),
             doors: Vec::new(),
+            fog_areas: Vec::new(),
+            fog_values: BTreeMap::new(),
+            fog_sinks: Vec::new(),
             build_conds: Vec::new(),
             nested_build_conds: Vec::new(),
             polled_switches: Vec::new(),
@@ -604,6 +620,7 @@ impl<'a> Compiler<'a> {
         self.spawned_watch();
         self.locks_watch();
         self.moving_watch();
+        self.fog_watch();
         self.sinks_watch();
         self.whens();
         self.states();
@@ -641,6 +658,8 @@ impl<'a> Compiler<'a> {
         }
         self.print_units();
         self.question_runtime();
+        // (Before the math helpers: a fog value may divide reals.)
+        self.fog_runtime();
         if self.value_count.contains_key("#math") {
             for (id, f) in flow::print::math_helpers(&self.names) {
                 self.emit_fn(id, f);
@@ -753,6 +772,7 @@ impl<'a> Compiler<'a> {
             bound: self.bound_tag.is_some(),
             signs: std::mem::take(&mut self.signs),
             doors: std::mem::take(&mut self.doors),
+            fog: std::mem::take(&mut self.fog_sinks),
             moving: std::mem::take(&mut self.moving).into_values().collect(),
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),

@@ -30,6 +30,8 @@ pub enum Owner {
     Block,
     /// A `<building>`.
     Building,
+    /// An `<area>`.
+    Area,
     /// Any element that takes a place in the world (a room, a floor, an area): who is in it.
     Place,
     /// `party`: every player online.
@@ -314,6 +316,9 @@ pub const FIELDS: &[Field] = &[
     ),
     // A building: its sign (its other settings are layout: written once).
     written(Building, "sign", Attr(Sink::Reapply(Reapply::Sign))),
+    // An area: its fog and darkness (its other settings are layout: written once).
+    written(Area, "fog", Attr(Sink::Reapply(Reapply::Fog))),
+    written(Area, "dark", Attr(Sink::Reapply(Reapply::Fog))),
     // A place: who is inside (`party.inside(x)`, its `size()`), a spot on its edge.
     Field {
         owner: Place,
@@ -501,6 +506,7 @@ mod tests {
                 Owner::Entity => Elem::Entity,
                 Owner::Block => Elem::Block,
                 Owner::Building => Elem::Native("building"),
+                Owner::Area => Elem::Native("area"),
                 _ => continue,
             };
             match f.write {
