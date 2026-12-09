@@ -507,8 +507,23 @@ pub struct Ground<'a> {
     /// How much of their height the mountains keep at a column by the sea (`shape`'s coast
     /// factor: none at the shore, all of it inland).
     pub coast: &'a dyn Fn(usize) -> f32,
+    /// How far each column is past the seam of the map's edge (the playable strip's band
+    /// start): where the edge's own mountains stand at that distance into their profile.
+    pub edge_e: &'a Grid<f32>,
+    /// The far terrain's detail a column lacks (the land by the road gets less of it): what
+    /// the mountain adds, so its foot has the same broken ground and rock as the far
+    /// mountains.
+    pub detail: &'a Grid<f32>,
+    /// Each column's distance from what layout placed (sites, paths) and from the road's
+    /// paving: the rock the cover needs never stands on them (a portal's forecourt, the road).
+    pub placed: &'a Grid<f32>,
+    pub paved: &'a Grid<f32>,
 }
 
+/// The foot line is pinned this far (blocks) in front of each portal's front face (the face of
+/// its first row inside), so the portal is set into the rock (O.1: on the line itself it stood
+/// a block out, under a ridge).
+const FOOT_AHEAD: f32 = 2.0;
 /// The foot line is pinned through the portal's plane where it crosses the road and wanders
 /// freely from this far (blocks from the mouth): fully pinned within the first, free past the
 /// second, blending over the stretch between.
@@ -530,8 +545,8 @@ const FOOT_SLOPE: f32 = 0.75;
 
 /// A tunnel mouth, as the mountain's foot sees it.
 struct Mouth {
-    /// Where the portal's plane is along the route (between the last route point outside and
-    /// the first inside), and which way is into the mountain (+1: along the route).
+    /// Where the foot line crosses the road (`FOOT_AHEAD` in front of the face of the first
+    /// route point inside), and which way is into the mountain (+1: along the route).
     plane: f32,
     dir: f32,
     /// The first route point inside, and the way into the mountain there (the road's
@@ -542,17 +557,23 @@ struct Mouth {
 }
 
 /// The mountain over each underground stretch (docs/proposals/tunnel-mouths.md, "Revision
-/// after the trial"): the far mountains' kind (`ground.rise`: the foothills, the rise, the
-/// crests; rock where steep, as painting does everywhere), its foot line across the land at
-/// each mouth. Layout fixed the mouths; the mountain follows them: its foot line's wander is
-/// pinned to zero through each portal's plane where it crosses the road, blending to free over
-/// [`PIN`], so the road meets the foot at the land's level and nothing is cut. **Cover** over
+/// after the trial" and "Second revision"): the far mountains' kind (`ground.rise`: the
+/// foothills, the rise, the crests; their full detail; rock where steep, as painting does
+/// everywhere), its foot line across the land at each mouth, and where the edge's own range
+/// stands further into its profile, the range going on across the stretch (the tunnel cuts
+/// through it). Over the stretch it keeps its full height by the sea. Layout fixed the mouths;
+/// the mountain follows them: its foot line's wander is pinned to zero [`FOOT_AHEAD`] in front
+/// of each portal's face where it crosses the road, blending to free over [`PIN`], so the
+/// portal is set into the rock, the road meets the foot at the land's level and nothing is
+/// cut. **Cover** over
 /// every carved column is a condition on the mountain's height: where its own height falls
 /// short over carved space (above all by the mouths, where the mountain has only just begun),
 /// the mountain rises faster there, at most [`STEEPEST`] blocks per block away from the
 /// carved space it covers, until there is rock enough over it (`COVER`, and a block): the far
-/// mountains' steepest slope, not a shape of its own. Nothing rises in front of a mouth's
-/// plane: over the opening the rock stands straight up from the portal.
+/// mountains' steepest slope, not a shape of its own. That rock never stands on what
+/// layout placed before a mouth (the portal's forecourt) or on the road: over the opening it
+/// stands straight up from the portal for what the slope doesn't cover, and to either side it
+/// falls away to the land.
 pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
     if caves.stretches_k.is_empty() || g.route.is_empty() {
         return;
@@ -565,7 +586,7 @@ pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
         let (sx, sz) = grid_step(g.route, k);
         let d = dir as i32;
         Mouth {
-            plane: k as f32 - 0.5 * dir,
+            plane: k as f32 - (0.5 + FOOT_AHEAD) * dir,
             dir,
             x,
             z,
@@ -590,7 +611,7 @@ pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
     // faster (at their steepest, `STEEPEST` / `FOOT_SLOPE` times as fast) until it has made up
     // the head start v8's foot had there (`MOUNTAIN_LEAD` blocks before the mouth), then on at
     // the ordinary rate; away from the road (over `PIN`) the ordinary foot.
-    let foot = |i: usize| -> Option<(f32, f32, f32)> {
+    let foot = |i: usize| -> Option<Foot> {
         let a = g.along.v[i];
         let (into, m) = mouths
             .iter()
@@ -613,8 +634,11 @@ pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
         let pin = smoothstep(PIN.0, PIN.1, d);
         // Near the mouth, behind the portal's own plane (square to the road there, though the
         // road may bend away from it outside), easing into the route's frame further off.
-        let plane = ((x - m.x) * m.into.0 + (z - m.z) * m.into.1) as f32 + 0.5;
+        let plane = ((x - m.x) * m.into.0 + (z - m.z) * m.into.1) as f32 + 0.5 + FOOT_AHEAD;
         let into = lerp(plane, into, pin);
+        // Over the stretch (and its mouths) the mountain keeps its full height, easing down by
+        // the sea like the others only beyond it.
+        let inside = 1.0 - smoothstep(PIN.0, PIN.1, -into);
         // Spurs and bays, larger far from the road (v4's foot ran straight across the land).
         let spurs = 4.0 + 18.0 * smoothstep(8.0, 45.0, g.dr.v[i]);
         let wander = (6.0 * noise::fbm(key ^ 9, fx, fz, 40.0, 2)
@@ -627,23 +651,30 @@ pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
         let e = lerp(e, keep, pin);
         let by_road = 1.0 - smoothstep(PIN.0, PIN.1, g.dr.v[i]);
         let faster = (STEEPEST / FOOT_SLOPE - 1.0) * e.max(0.0);
-        Some((e, e + by_road * faster.min(MOUNTAIN_LEAD as f32), 1.0 - pin))
+        let p = e + by_road * faster.min(MOUNTAIN_LEAD as f32);
+        // The tunnel cuts through the edge's range: behind the foot, where the edge's own
+        // mountains stand further into their profile, they go on across the stretch (O.3; in
+        // front of it they stand as the land was shaped).
+        let p = lerp(p, p.max(g.edge_e.v[i]), smoothstep(0.0, 8.0, e));
+        Some(Foot { e, p, inside })
     };
     // The mountain's own height (`e` behind its foot, `p` into the mountains' profile, `m`
-    // how near a mouth). It stands on the land as shaped in front of its foot and on the land's
-    // own level behind it (over the stretch the land has no target of its own), blending over
-    // the foot, so there is no step where it begins; by the sea it eases down like the others,
-    // except at a mouth (v4's exit stood beside a low shore), easing back over `PIN`.
+    // how much over the stretch). It stands on the land as shaped in front of its foot and on
+    // the land's own level behind it (over the stretch the land has no target of its own),
+    // blending over the foot, so there is no step where it begins; it has the far terrain's
+    // full detail (O.4); by the sea it keeps its height over the stretch and eases down like
+    // the others beyond it (O.2; v4's exit stood beside a low shore).
     let shaped = h.v.clone();
-    let own = |i: usize, (e, p, m): (f32, f32, f32)| -> f32 {
-        let base = lerp(shaped[i], g.land.v[i], smoothstep(-4.0, 4.0, e));
-        base + lerp((g.coast)(i), 1.0, m) * (g.rise)(i, p)
+    let own = |i: usize, f: Foot| -> f32 {
+        let on = smoothstep(-4.0, 4.0, f.e);
+        let base = lerp(shaped[i], g.land.v[i], on);
+        base + lerp((g.coast)(i), 1.0, f.inside) * (g.rise)(i, f.p) + on * g.detail.v[i]
     };
     // Cover: the mountain's shortfall over carved space, and from there the least it must
     // rise elsewhere to meet it no more steeply than `STEEPEST` (a chamfer sweep; only behind
     // the foot line).
     const NONE: f32 = -1.0e9;
-    let es: Vec<Option<(f32, f32, f32)>> = (0..h.v.len()).map(foot).collect();
+    let es: Vec<Option<Foot>> = (0..h.v.len()).map(foot).collect();
     let mut lift = h.like(NONE);
     for (i, c) in caves.cells.v.iter().enumerate() {
         if let (true, Some(f)) = (c.carved(), es[i]) {
@@ -652,7 +683,11 @@ pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
     }
     let (w, d) = (lift.w as i32, lift.d as i32);
     let (step, diag) = (STEEPEST, STEEPEST * std::f32::consts::SQRT_2);
-    let behind = |i: usize| es[i].is_some_and(|(e, _, _)| e >= 0.0);
+    // (Behind the foot line; and in front of it too beside a mouth, so the rock over an
+    // opening falls away to the land at that slope round the portal instead of standing as a
+    // wall at the foot line (O.5), but never over what layout placed there or the road.)
+    let clear = |i: usize| g.placed.v[i].min(g.paved.v[i] - super::shape::ROAD_HALF) > 1.0;
+    let behind = |i: usize| es[i].is_some_and(|f| f.e >= 0.0 || clear(i));
     for _ in 0..2 {
         for z in 0..d {
             for x in 0..w {
@@ -690,14 +725,28 @@ pub fn mountain(caves: &Caves, h: &mut Grid<f32>, g: &Ground<'_>, seed: u64) {
     for (i, f) in es.iter().enumerate() {
         let Some(f) = *f else { continue };
         let mut t = own(i, f);
-        if f.0 >= 0.0 {
-            t += lift.v[i].max(0.0);
+        if behind(i) && lift.v[i] > 0.0 {
+            // Broken, not a level top (it only ever adds to the cover).
+            let (x, z) = h.xz(i);
+            let rough = noise::fbm(key ^ 21, x as f32, z as f32, 3.0, 2) * 0.5 + 0.5;
+            t += lift.v[i] + 2.0 * rough * smoothstep(0.0, 2.0, lift.v[i]);
         }
         let fade = 1.0 - smoothstep(FADE.0, FADE.1, g.dr.v[i]);
         if t > h.v[i] && fade > 0.0 {
             h.v[i] = lerp(h.v[i], t, fade);
         }
     }
+}
+
+/// Where a column stands against the mountain's foot (`mountain`).
+#[derive(Clone, Copy)]
+struct Foot {
+    /// Blocks behind the foot line (negative in front).
+    e: f32,
+    /// How far into the mountains' profile that puts it.
+    p: f32,
+    /// How much it is over the stretch (1) rather than beyond it (0).
+    inside: f32,
 }
 
 /// A smooth maximum of `a` and `b`, blending over `k`.

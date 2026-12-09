@@ -216,7 +216,12 @@ over the opening; cover over the carved space is the mountain's own height. The 
 the cutting, the mouth faces and their wings are gone (section "Underground", "The
 mountain"). The trial's first version (one cliff for the map: a cliff at the mountain's foot,
 a plateau behind it, crags on every cliffs edge) was dropped after the user's play-test: the
-far mountains have no cliffs, only steep slopes with rock where steep.
+far mountains have no cliffs, only steep slopes with rock where steep. Second revision (the
+user walked the first: "massive progress"; O.1 to O.6 in the proposal): the foot line 2 blocks
+in front of the portal's face, the mountain's full height over the stretch by the sea, the
+edge's range going on across the stretch, the far terrain's full detail on the mountain, the
+cover's rock falling away round the portal instead of a wall at the foot, and the road level
+only 4 points out of a mouth (`MOUTH_LEVEL`, 12 since v4).
 
 v9, also (the user: the main road was "flat as a pancake" inside areas; investigation
 `docs/reports/current/2026-12-08-flat-road.md`):
@@ -449,8 +454,10 @@ and painting carves it out of the rock.
   `tunnel_mouth(exit)` is a dressed portal (`palette.stone`, a `palette.trim` lintel and
   keystone) round a 5 x 5 arch, ragged where the rock takes over, with a forecourt of rubble
   paving the ground (`box.pave`, v8); `exit` puts it at the front.
-- **The road** inside is level **through each mouth** (12 blocks out of each, at the land's
-  level there), so what stands at a mouth is level with the road through it, and level under
+- **The road** inside is level **through each mouth** (4 points out of each, `MOUTH_LEVEL`,
+  at the land's level there; a portal standing on it is level through its own footprint, and
+  beyond, the land and the road's relief come in; v4 to v9's first revision kept 12, a flat
+  platform before each mouth), so what stands at a mouth is level with the road through it, and level under
   everything standing on it (a gallery, the hall, a shrine: pieces closer than 4 blocks share
   a level); in the natural cave between them it slopes, at most a block in 4, taking the
   pieces from the entry's level to the exit's in proportion to the cave before each, and a
@@ -479,14 +486,18 @@ and painting carves it out of the rock.
   and the road carved straight across (a forecourt), so a side chamber's door opens onto its
   passage (play-test: the chambers stood sealed in rock).
 - **The mountain** (`cave::mountain`, terrain v9; docs/proposals/tunnel-mouths.md, "Revision
-  after the trial"): the stretch is a mountain in its own right, excluded from the playable
-  strip, and **the far mountains' kind** (`shape::mountain`: the foothills, the rise, the
-  ridged crests; rock where steep, as painting does everywhere), standing on the land with its
-  detail and fading 60 to 110 blocks from the road, so it stands whatever the map's `edge` is.
+  after the trial" and "Second revision"): the stretch is excluded from the playable strip and
+  covered by **the far mountains' kind** (`shape::mountain`: the foothills, the rise, the
+  ridged crests; rock where steep, as painting does everywhere) with the far terrain's full
+  detail (by the road the land gets less; the mountain adds what it lacks, O.4), standing on
+  the land and fading 60 to 110 blocks from the road, so it stands whatever the map's `edge` is.
+  Behind its foot, where the edge's own range stands further into its profile (its distance
+  past the seam), the range goes on across the stretch: the tunnel cuts through it (O.3).
   **Layout decides the mouth, the terrain follows**: the mountain's foot line runs across the
-  land at each mouth through the portal's plane (between the last route point outside and the
-  first inside: the portal's front rows stand at the foot, its back rows in the rock; square to
-  the road there, easing into the route's frame further off); its wander (spurs and bays up to
+  land at each mouth 2 blocks (`FOOT_AHEAD`) in front of the portal's face (the face of the
+  first route point inside), so the portal is set into the rock (O.1: on the face itself it
+  stood a block out, under a ridge); square to the road there, easing into the route's frame
+  further off; its wander (spurs and bays up to
   28 blocks, larger far from the road; v4's ran straight across the land) is pinned to zero
   there and blends to free between 8 and 56 blocks from the mouth. Away from the mouths, carved
   space keeps 6 blocks behind the line (a bay never opens a side chamber). **Its foot rises
@@ -495,16 +506,19 @@ and painting carves it out of the rock.
   climb over 4 blocks being at most 12 in 999 places of 1000 behind a cliffs edge, over their
   foot's 0.75) until it has made up the 16 blocks' head start the v8 foot had there
   (`MOUNTAIN_LEAD`), then on at the ordinary rate; away from the road (8 to 56 blocks) the
-  ordinary foot. By the sea it eases down like the other mountains, except at a mouth (v4's
-  exit stood beside a low shore), over the same 8 to 56 blocks. **Cover** (at least `COVER`,
-  4, blocks of rock over every carved column) is a condition on the mountain's height: where
-  its own height still falls short over carved space (above all over the opening, where the
-  mountain has only just begun), it rises from there at most `STEEPEST` blocks per block until
-  there is rock enough (`COVER` and a block); never in front of a mouth's plane, so over the
-  opening the rock stands straight up from the portal for the last few blocks (the opening's
-  top and its cover must stand right at the plane). `cave::enforce` keeps the guarantee after
-  rounding. **The road reaches the foot at the land's level** (level through the mouth at the
-  land 12 blocks out, as before), with no cutting: nothing is raised over the road's approach.
+  ordinary foot. Over the stretch it keeps its full height by the sea, easing down like the
+  other mountains only beyond it, over the same 8 to 56 blocks (O.2; v4's exit stood beside a
+  low shore). **Cover** (at least `COVER`, 4, blocks of rock over every carved column) is a
+  condition on the mountain's height: where its own height still falls short over carved space
+  (above all over the opening, where the mountain has only just begun), it rises from there at
+  most `STEEPEST` blocks per block until there is rock enough (`COVER` and a block), with a
+  broken top (up to 2 blocks more by noise). That rock never stands on what layout placed
+  before a mouth (the portal's forecourt) or on the road, but beside them it falls away to the
+  land in front of the foot line too (O.5): over the opening it stands straight up from the
+  portal for what the mountain's slope doesn't cover (the opening's top and its cover stand at
+  the portal's face), and to either side it slopes away. `cave::enforce` keeps the guarantee
+  after rounding. **The road reaches the foot at the land's level**, with no cutting: nothing
+  is raised over the road's approach.
   v5 to v8 built the mouth from five shapes taking the highest at each column (the mountain with
   its foot 16 blocks before the mouth, cover cones falling 2.2 per block with 4 to spare, a
   cutting for the road, a rock face with wings round each portal, the portal); every later fix
