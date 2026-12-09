@@ -193,12 +193,11 @@ component moods() {
 // and through walls, while the lever says so; and a second ghost whose name goes when it dies.
 // Smoke: run function gallery:gallery/map/creatures/area/floating_text/look
 // Smoke: run kill @e[type=minecraft:allay,name="Doomed ghost"]
-// Smoke: expect as @e[type=minecraft:allay,name="Ghost",limit=1] on passengers if entity @s[type=minecraft:text_display]
-// Smoke: expect as @e[type=minecraft:allay,name="Ghost",limit=1] on passengers if data entity @s {view_range:1.0f,see_through:1b,background:0}
+// Smoke: expect if data entity @e[type=minecraft:allay,name="Ghost",limit=1] Passengers[{id:"minecraft:text_display",view_range:1.0f,see_through:1b,background:0}]
 // Smoke: expect if score #gallery/map/creatures/area/floating_text.seen gallery.state matches 1
 // Smoke: expect if entity @e[type=minecraft:text_display,nbt={text:{extra:[{text:"seen",color:"green"}]}}]
 // Smoke: expect unless entity @e[type=minecraft:allay,name="Doomed ghost"]
-// Smoke: expect unless entity @e[type=minecraft:text_display,nbt={text:"Doomed"}]
+// Smoke: expect unless entity @e[type=minecraft:text_display,tag=gallery.e.gallery.map.creatures.area.floating_text.exhibit.area.allay.text_display]
 component floating_text() {
     <exhibit title="Words in the air" file="entities.rml"
              shows="Text that floats: on its own over the ground, or riding a creature as its name. It follows the state, and goes when its creature dies."

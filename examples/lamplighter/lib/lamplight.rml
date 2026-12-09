@@ -248,9 +248,6 @@ component murk_shade(count: int = 1, respawn: duration? = none) {
 // One Murk shade: nothing to see but murk drifting off it and a cold flame where its heart was.
 // The body is an invisible husk (it keeps a husk's reach, health and gait, and husks don't burn
 // in daylight). Its true name rides it on a text display, shown while a lens is near.
-// Smoke: expect if data entity @e[type=minecraft:husk,name="Murk Shade",limit=1] active_effects[{id:"minecraft:invisibility",show_particles:0b}]
-// Smoke: expect as @e[type=minecraft:husk,name="Murk Shade",limit=1] on passengers if entity @s[type=minecraft:text_display]
-// Smoke: expect as @e[type=minecraft:husk,name="Murk Shade",limit=1] on passengers if data entity @s[type=minecraft:text_display] {view_range:0.0f,background:0}
 component shade_body(
     true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
 ) {

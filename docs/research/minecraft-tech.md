@@ -1288,8 +1288,11 @@ docs/SCRIPT.md, "Testing"), every check passing with a clean log.
   and `EntityRenderer.shouldRender` asks it first [CLIENT JAR; not yet seen by eye]. Our
   `<text_display shown={false}>` writes that (docs/SCRIPT.md, "Text displays and riders").
   An invisible mob's own name never shows (`LivingEntityRenderer.shouldShowName`), but a text
-  display riding it is its own entity and does [SERVER 26.4, 2026-12-09: the lamplighter's
-  shades, an invisible husk with a `text_display` passenger, summon with it riding].
+  display riding it is its own entity, so it should show [UNVERIFIED by eye]. It rides [SERVER
+  26.4, 2026-12-10: the lamplighter's shades, summoned invisible husks, and the gallery's ghost,
+  loaded from the world file, read back with `if data entity ... Passengers[{id:
+  "minecraft:text_display",...}]`; `data` on an entity includes its passengers, JAR
+  `Entity.saveWithoutId`].
 
 
 ## 21. Entities at runtime: health, riders, boss bars, spawned mobs (2026-11-28) [JAR, SERVER]
