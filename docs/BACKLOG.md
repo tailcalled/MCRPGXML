@@ -252,6 +252,11 @@ it came from. Remove items when they're done (the commit message says so).
   vs on a `contents` group ("default for my children").
 
 ## Terrain (left from v6)
+- **Tunnel mouths after the second revision** (user play-test, 2026-12-09; "still far from great", but other priorities
+  first; docs/reports/done/2026-12-09-tunnel-mouths-3.md): the entry's depth is right but a triangular, roof-like
+  ridge remains over it; the mountain over the Underdelve is smaller and more terraced than the far ones (the
+  mountains north of Emberwick have large stone areas and snow on top; maybe natural variation); the exit still has a
+  huge stone wall over it; the road at the exit sits on a rectangular platform standing on a U-shaped grass platform.
 - Done (2026-11-30): terrain v6, the near/far model (docs/TERRAIN.md, v6); 2026-12-01: v8
   (small props and portals levelled under their foot only, docs/TERRAIN.md v8). Left:
   - Ground-floor windows facing a deep cut are dropped after settling (the plan was made before

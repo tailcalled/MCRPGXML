@@ -43,3 +43,5 @@ In `/tmp/claude-1001/-home-carl-GitHub-MCRPGXML/ee38e7fe-ebd6-446b-96be-1dd18c4f
 - **P.12 (fine)** No seed-tuned values; the new seed-8 failure (P.8) is reported, not hidden, and the test is unchanged.
 - **P.13 (note)** P.6's limit: the opening plus cover plus 1 must stand at the portal's face, so about 5 blocks of rock
   stay over the arch. Whether that reads as a slab in the game is the user's call.
+
+**User (2026-12-09):** entry: right depth, still a roof-like ridge on top; more mountainy, not maximally; mountains smaller and more terraced than those north of Emberwick (maybe variation). Exit: still a huge stone wall on top; the road on a rectangular platform on a U-shaped grass platform. Far from great, but other priorities: recorded in the backlog.
