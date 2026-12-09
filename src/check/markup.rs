@@ -25,6 +25,10 @@ use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
 
+/// The vanilla id of a text display, and the params only it takes (prelude `vanilla entity`).
+const TEXT_DISPLAY: &str = "text_display";
+const TEXT_DISPLAY_PARAMS: [&str; 5] = ["text", "billboard", "background", "see_through", "shown"];
+
 /// The registry a vanilla tag can come from, and the kind its elements have.
 fn registry_kind(r: Registry) -> (RegistryKind, &'static str) {
     match r {
@@ -1305,6 +1309,7 @@ impl<'a> Checker<'a> {
         let here = self.places.last().map_or(Ctx::World, |(c, _)| *c);
         let (elem, is_use) = self.elem_of(&info.target, el);
         let tag = el.name.text();
+        self.check_text_display(el, &info.target, here, elem);
         // In a reactive `{% if %}` among an entity's children: is this one allowed to come
         // and go?
         if let Some((at, reads)) = self.entity_if.clone()
@@ -1536,6 +1541,68 @@ impl<'a> Checker<'a> {
         self.places.pop();
         self.text_place = outer;
         self.entity_if = outer_if;
+    }
+
+    /// The rules of text displays and riders (docs/reference.md, "Entities"): the
+    /// text-display params only on a `<text_display>`; an entity among an entity's children
+    /// rides it, which only a text display can yet, and a rider has no handlers yet.
+    fn check_text_display(
+        &mut self,
+        el: &ast::Element,
+        target: &TagTarget,
+        here: Ctx,
+        elem: Elem<'_>,
+    ) {
+        let tag = el.name.text();
+        if let TagTarget::Vanilla {
+            registry: Registry::Entity,
+            id,
+            ..
+        } = target
+            && id != TEXT_DISPLAY
+        {
+            for a in &el.attrs {
+                let name = a.name.text();
+                if a.name.prefix.is_none() && TEXT_DISPLAY_PARAMS.contains(&name.as_str()) {
+                    self.error(
+                        Diagnostic::error(
+                            a.name.span,
+                            format!("`{name}` is a text display's: `<{tag}>` has no `{name}`"),
+                        )
+                        .note("a floating text is a `<text_display>`; written among an entity's children, it rides it (`<zombie><text_display text=\"...\"/></zombie>`)")
+                        .note(format!("only a `<text_display>` takes {}", TEXT_DISPLAY_PARAMS.map(|p| format!("`{p}`")).join(", "))),
+                    );
+                }
+            }
+        }
+        if here != Ctx::Entity || elem != Elem::Entity {
+            return;
+        }
+        if let TagTarget::Vanilla { id, .. } = target
+            && id != TEXT_DISPLAY
+        {
+            self.error(
+                Diagnostic::error(
+                    el.name.span,
+                    format!("not yet: `<{tag}>` riding an entity"),
+                )
+                .note("an entity among an entity's children rides it; only a `<text_display>` can yet (a name or a sign over it)")
+                .note("place it beside the entity instead"),
+            );
+        }
+        if let Some(a) = el
+            .attrs
+            .iter()
+            .find(|a| a.name.prefix.as_ref().is_some_and(|p| p.name == "on"))
+        {
+            self.error(
+                Diagnostic::error(
+                    a.name.span,
+                    format!("not yet: a handler on `<{tag}>`, which rides an entity"),
+                )
+                .note("bind the event on the entity it rides; its riders follow the state with their attributes (`shown={seen}`)"),
+            );
+        }
     }
 
     /// What an element is for the places it makes (super::places), and whether it is a use of

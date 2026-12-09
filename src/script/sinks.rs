@@ -552,13 +552,15 @@ impl<'a> Compiler<'a> {
         }
         // Where its entities are: its own cell, or its spawner's (none for one a script
         // spawns: those are written only where loaded).
-        let anchor = if self.is_template(&n.path) {
+        // A rider is where its vehicle is.
+        let mount = self.mount_of(&n.path);
+        let anchor = if self.is_template(&mount) {
             self.tree
-                .parent_where(&n.path, |m| m.kind == Kind::Native("spawner".into()))
+                .parent_where(&mount, |m| m.kind == Kind::Native("spawner".into()))
                 .and_then(|sp| self.tree.own_box(&sp))
                 .map(|(min, _)| min)
         } else {
-            self.tree.own_box(&n.path).map(|(min, _)| min)
+            self.tree.own_box(&mount).map(|(min, _)| min)
         };
         let within = self.switches.within(&n.path);
         for (fs, d) in groups {
@@ -684,6 +686,16 @@ impl<'a> Compiler<'a> {
         let mut out = Vec::new();
         let mut merge = |c: crate::nbt::Compound| out.push(cmd::merge_self(c));
         match f {
+            // A text display's own fields (and its size: a transformation, not an attribute).
+            "text" | "billboard" | "background" | "see_through" | "shown" | "scale"
+                if e.text.is_some() =>
+            {
+                if let Some(t) = &e.text {
+                    merge(crate::version::chunk::text_display_data(t, &[f]));
+                }
+            }
+            // Only a text display has them (the checker says so).
+            "text" | "billboard" | "background" | "see_through" | "shown" => {}
             "name" => match &e.custom_name {
                 Some(name) => merge(crate::version::chunk::name_data(name)),
                 None => out.push(cmd::remove_name_self()),
@@ -1304,6 +1316,35 @@ impl<'a> Compiler<'a> {
             self.emit_fn(id.clone(), f);
         }
         Some(cmd::call(&id.to_string()))
+    }
+
+    /// The commands writing the re-applied values of the riders of entity element `p` on
+    /// those riding the entity made just now (as it: `@s`), in the look the state gives.
+    pub(super) fn reapply_riders(&self, p: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in self.riders_of(p) {
+            let Some(groups) = self.reapplied.get(&r) else {
+                continue;
+            };
+            // `on passengers` once per level between them.
+            let mut hops = String::new();
+            let mut at = r.clone();
+            while let Some(v) = self.vehicle_of(&at) {
+                hops.push_str("on passengers ");
+                if v == *p {
+                    break;
+                }
+                at = v;
+            }
+            for g in groups {
+                out.push(format!(
+                    "execute {hops}if entity @s[tag={}] run {}",
+                    names::entity_tag(&self.names.ns, &r),
+                    g.run
+                ));
+            }
+        }
+        out
     }
 
     /// The commands re-applying every loaded entity of element `p` that doesn't show what

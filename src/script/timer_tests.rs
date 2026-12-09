@@ -101,7 +101,7 @@ fn lamplighter_timers_each_start_on_their_own_tick_and_spread_the_work() {
         "sys/spawners",
         "sys/ent/watch",
         "sys/ent/init",
-        "sys/ent/tick20",
+        "sys/ent/tick15",
         "sys/ent/tick200",
         "sys/reactive/retry",
     ] {

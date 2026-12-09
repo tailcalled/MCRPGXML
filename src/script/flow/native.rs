@@ -638,7 +638,8 @@ impl<'a> Compiler<'a> {
                         "this mob is invisible, so its name never shows".into(),
                         Some(
                             "the game hides the name tag of an invisible mob; drop the \
-                             `invisibility` effect to show it"
+                             `invisibility` effect, or give it a name that rides it: \
+                             `<text_display text=\"...\"/>` among its children"
                                 .into(),
                         ),
                     );

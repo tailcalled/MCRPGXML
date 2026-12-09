@@ -3173,3 +3173,37 @@ component m() {{
     no_errors(&src("{% if true %}<group><valve/></group>{% endif %}"));
     one_error(&src("<lever/>"), &["`<area>` never sends `opened`"]);
 }
+
+/// Text displays and riders (docs/reference.md, "Entities"): the text-display params only on
+/// a `<text_display>`, only a text display riding, no handlers on a rider; a name that rides a
+/// mob and follows the state is fine.
+#[test]
+fn text_displays_and_what_rides_an_entity() {
+    let wrap = |markup: &str| {
+        format!(
+            "component m() {{\n    <map title=\"T\"><area>{markup}</area></map>\n    state seen: bool = false;\n    fn f() {{ }}\n}}\n"
+        )
+    };
+    no_errors(&wrap(
+        "<husk name=\"Shade\"><text_display text={<text><aqua>\"Agnes\"</aqua></text>} shown={seen} billboard=\"vertical\" background={false} see_through scale={1.5}/></husk>
+         <text_display text=\"Mind the step\"/>",
+    ));
+    one_error(
+        &wrap("<zombie text=\"Agnes\"/>"),
+        &[
+            "`text` is a text display's: `<zombie>` has no `text`",
+            "only a `<text_display>` takes `text`, `billboard`",
+        ],
+    );
+    one_error(
+        &wrap("<horse><zombie/></horse>"),
+        &[
+            "not yet: `<zombie>` riding an entity",
+            "only a `<text_display>` can yet",
+        ],
+    );
+    one_error(
+        &wrap("<horse><text_display text=\"H\" on:tick={f}/></horse>"),
+        &["not yet: a handler on `<text_display>`, which rides an entity"],
+    );
+}

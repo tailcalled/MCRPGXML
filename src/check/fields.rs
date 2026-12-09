@@ -261,6 +261,12 @@ pub const FIELDS: &[Field] = &[
     written(Entity, "knockback_resistance", Attr(SETTING)),
     written(Entity, "speed", Attr(SETTING)),
     written(Entity, "effects", Attr(SETTING)),
+    // A text display's (`<text_display>`): its text as a name is, the rest as data.
+    written(Entity, "text", Attr(NAME)),
+    written(Entity, "billboard", Attr(DATA)),
+    written(Entity, "background", Attr(DATA)),
+    written(Entity, "see_through", Attr(DATA)),
+    written(Entity, "shown", Attr(DATA)),
     written(Entity, "head", Slot(EQUIP)),
     written(Entity, "chest", Slot(EQUIP)),
     written(Entity, "legs", Slot(EQUIP)),
