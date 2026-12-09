@@ -1177,7 +1177,7 @@ placed in (compile time). `x.wake()` turns a `dormant` mob's AI on, makes it hur
 its boss bar. `x.effect(id, level:, duration:)` is `effect give` (seconds rounded up, `infinite`
 without a duration). `x.show_name(t)` sets its name, shown above it (constant text only); on a mob written with
 the `invisibility` effect it warns, since the client never shows an invisible mob's name
-[CLIENT JAR `LivingEntityRenderer.shouldShowName`]. `x.set_max_health(n)` (runtime `n`, kept
+[CLIENT JAR `LivingEntityRenderer.shouldShowName`] (a `<text_display>` riding it does show). `x.set_max_health(n)` (runtime `n`, kept
 to the attribute's 1..1024) stores `n` into the mob's `max_health` attribute base and then its
 `Health` (`execute store result entity @s ...`: the game loads `attributes` before `Health`
 [JAR `LivingEntity.readAdditionalSaveData`]), so it is healed to full, and sets its boss bar's
@@ -1259,6 +1259,42 @@ text is a warning and white): a `/bossbar` per element, `<ns>:<element path>`, m
 (named after the entity; `max` its health in hundredths), hidden at first for a `dormant` mob.
 The health poll sets its value and shows it to players within 48 blocks; `wake()` shows it,
 `death` hides it.
+
+**Text displays and riders.** `<text_display text=... billboard= background= see_through=
+shown= scale=/>` is the game's text display (prelude `vanilla entity`; its params are an error on
+any other entity). `version::chunk::text_display_data` writes `text` (styled text, as a name),
+`billboard` (our default `center`, facing the viewer like a name tag; the game's is `fixed`),
+`background` (only `false` is written: `0`, no plate; the game's own is ARGB `0x40000000`),
+`see_through`, `shown={false}` as `view_range:0f` and `scale` as the `transformation`'s scale
+(not the living entities' attribute) [CLIENT JAR 26.4 `Display`, `Display$TextDisplay`]. Hiding
+by `view_range`: the client draws a display only while the squared distance is under
+`(view_range * 64 * view scale)^2`, strictly (`Display.shouldRenderAtSqrDistance`), so 0 is never
+[CLIENT JAR; UNVERIFIED by eye]; the text, size and plate stay as they are, so `shown` is one field
+of its own and never fights `text` or `scale`. `text`, `billboard`, `background`, `see_through`
+and `shown` are re-applied fields ("Fields"; `text` as a name is, numbers included), `scale` too.
+Standing on its own, a display stands 1.5 blocks above the floor of its cell (`realize::TEXT_LIFT`:
+the text goes up from there).
+An **entity among an entity's children rides it** (`realize::riders`, `Passengers` in its data):
+it moves with it, and the game puts it on top (for a mob, over its head). Only a text display can
+ride yet (a checker error otherwise, and a build error for a component's use), and a rider has no
+handlers yet (an error; a warning for a component's root). Riders carry `<ns>.rider`, and
+`sys/ent/riders` (every 10 ticks, `entities::RIDER_TICKS`) runs `sys/ent/rider` as each: it stays
+while `execute on vehicle unless data entity @s {Health:0.0f}` holds (a dying mob keeps its
+riders for its 20 ticks, with `Health` 0), else it is killed: a name goes when its mob dies or is
+removed, not when its corpse vanishes. A rider's re-applied fields are written on the riders of
+an entity born from a spawner or `spawn_near` (`Compiler::reapply_riders`, `execute on passengers
+if entity @s[tag=<rider>]`), after a reactive `{% if %}` summons its vehicle, and by the usual
+`rupdate`/`rapply` (by its element tag, waiting for its vehicle's cell to load).
+The lamplighter's shades: an invisible husk, `<text_display text={true_name} shown={seen}
+background={false}/>` riding it, `seen` set by its `on:tick` handler while a player near it
+holds the lens. `seen` is per component instance: per spawner slot, which has one mob at a time;
+all the mobs one `spawn_near` call site makes share it.
+Their particles come from the same `on:tick` handler, every 15 ticks. Every few ticks would look
+denser, but in a handler `particles(shade, ...)` finds the mob again through its watch marker
+(`as @e[type=marker,tag=...] if score @s eid = ... on vehicle`, two selector scans a line) even
+though the handler already runs as it: with every shade of the map alive the timer test's peak
+went from 186 to 263 commands a tick at 5 ticks (its budget is 200), 196 at 15. Naming the
+handler's own entity `@s` would make it cheap (not done).
 
 ## Spawners
 

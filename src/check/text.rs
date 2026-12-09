@@ -38,6 +38,7 @@ pub fn rich_param(owner: &str, param: &str) -> bool {
     matches!(
         (owner, param),
         ("item" | "entity", "name")
+            | ("entity", "text")
             | ("building", "sign")
             | ("Box.sign", "text")
             | (

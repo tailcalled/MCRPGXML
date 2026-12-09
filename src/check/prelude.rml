@@ -64,6 +64,9 @@ enum AreaLayout { route, village }
 // A villager's job (`<villager profession="librarian">`).
 enum Profession { none, armorer, butcher, cartographer, cleric, farmer, fisherman, fletcher,
                   leatherworker, librarian, mason, nitwit, shepherd, toolsmith, weaponsmith }
+// Which way a `<text_display>` turns: `center` to face whoever looks at it (as a name tag
+// does), `vertical` round its upright axis only, `horizontal` tilting only, `fixed` as placed.
+enum Billboard { fixed, vertical, horizontal, center }
 // The colour of an entity's boss bar (`bossbar="red"`).
 enum BarColour { pink, blue, red, green, yellow, purple, white }
 // Who gets items: `each` player one of their own, or `one` item for one player.
@@ -344,7 +347,15 @@ native vanilla entity(name: text? = none, max_health: int? = none,
                       bossbar: BarColour? = none,
                       head: Item? = none, chest: Item? = none, legs: Item? = none,
                       feet: Item? = none, mainhand: Item? = none, offhand: Item? = none,
-                      children: [Drop | Trade] = []) -> Entity;
+                      // A `<text_display>`'s: its `text` (styled), which way it turns, the dark
+                      // plate behind it (`background={false}`: none), whether it shows through
+                      // blocks, and whether it is `shown` (`shown={seen}` follows the state);
+                      // `scale` sizes it. Only a text display takes these.
+                      text: text? = none, billboard: Billboard = Billboard.center,
+                      background: bool = true, see_through: bool = false, shown: bool = true,
+                      // An entity among the children rides it: it moves with it and goes when it
+                      // dies (only a `<text_display>` can ride yet).
+                      children: [Drop | Trade | Entity] = []) -> Entity;
 
 // ===================== Script built-ins =====================
 // Everyone online, or a group of them (`party.near(lamp, 8)`).

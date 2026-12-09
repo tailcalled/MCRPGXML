@@ -92,6 +92,7 @@ component gallery() {
             <settings/>
             <people/>
             <moods/>
+            <floating_text/>
             <fights/>
             <spawners/>
             <who_and_where/>

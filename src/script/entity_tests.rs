@@ -1551,3 +1551,100 @@ fn an_entity_known_only_at_runtime_is_looked_at_gone_to_and_spawned_by() {
         .count();
     assert_eq!(click, 2, "{all}");
 }
+
+/// A name riding a spawner's invisible mob (docs/SCRIPT.md, "Text displays and riders"): born
+/// with it, hidden until the state shows it, and gone as soon as its mob dies.
+#[test]
+fn a_text_display_rides_its_mob_follows_the_state_and_goes_when_it_dies() {
+    let c = build(
+        &(map(
+            "state seen: bool = false;
+    fn look(shade: ref Entity) {
+        seen = party.any(near: shade, within: 10, holding: lens);
+    }",
+            "<spawner>
+            <husk name=\"Shade\" silent effects={[effect(\"invisibility\", hidden: true)]}
+                  tick={2t} on:tick={look}>
+                <text_display text=\"Agnes\" shown={seen} background={false}/>
+            </husk>
+         </spawner>",
+        ) + "component lens() { <amethyst_shard name=\"Lens\"/> }\n"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.run_ticks(u64::from(SPAWNER_TICKS) + 4);
+    let shade = s.all_tagged("m.e.m.map.area.spawner.husk")[0];
+    let name = s.all_tagged("m.e.m.map.area.spawner.husk.text_display");
+    assert_eq!(name.len(), 1);
+    let name = name[0];
+    assert_eq!(s.vehicles[name], Some(shade));
+    assert!(
+        s.kinds[name].1.contains("text:\"Agnes\""),
+        "{}",
+        s.kinds[name].1
+    );
+    assert!(
+        s.kinds[name].1.contains("background:0"),
+        "{}",
+        s.kinds[name].1
+    );
+    assert!(
+        s.kinds[name].1.ends_with("{view_range:0f}"),
+        "{}",
+        s.kinds[name].1
+    );
+    // The lens in hand: the name shows; put away, it hides again.
+    s.give(0, "lens", 1);
+    s.run_ticks(4);
+    assert!(
+        s.kinds[name].1.ends_with("{view_range:1f}"),
+        "{}",
+        s.kinds[name].1
+    );
+    s.inventories[0].clear();
+    s.run_ticks(4);
+    assert!(
+        s.kinds[name].1.ends_with("{view_range:0f}"),
+        "{}",
+        s.kinds[name].1
+    );
+    // It dies: its name goes at once, while it is still dying.
+    s.health[shade] = 0.0;
+    s.run_ticks(u64::from(super::entities::RIDER_TICKS));
+    assert!(
+        s.all_tagged("m.e.m.map.area.spawner.husk.text_display")
+            .is_empty()
+    );
+}
+
+/// A name over a mob of the initial world, and a sign in the air: written into the world
+/// file, the rider with its vehicle; the free one lifted to about eye height.
+#[test]
+fn text_displays_in_the_world_file() {
+    let c = build(&map(
+        "",
+        "<cow name=\"Daisy\" ai={false}>
+            <text_display text=\"Daisy\" billboard=\"vertical\" scale={2}/>
+         </cow>
+         <text_display text=\"Mind the cow\"/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let cow = named(&c, "Daisy");
+    assert_eq!(cow.passengers.len(), 1);
+    let rider = &cow.passengers[0];
+    assert_eq!(rider.id, "minecraft:text_display");
+    assert!(
+        rider.tags.contains(&"m.rider".to_string()),
+        "{:?}",
+        rider.tags
+    );
+    let look = rider.text.as_ref().expect("a text display");
+    assert_eq!(look.billboard, "vertical");
+    assert_eq!(look.scale, Some(2.0));
+    let sign = entities(&c)
+        .into_iter()
+        .find(|e| e.id == "minecraft:text_display")
+        .expect("the sign in the air");
+    // 1.5 above the floor of the cell layout gave it (whole numbers: the ground is blocks).
+    assert_eq!(sign.pos[1] - sign.pos[1].floor(), 0.5, "{:?}", sign.pos);
+}

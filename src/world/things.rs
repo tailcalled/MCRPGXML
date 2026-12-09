@@ -239,10 +239,29 @@ pub struct Entity {
     /// For an `item_display` entity: the item it shows, as an item lying on the ground (a
     /// `<pickup>`).
     pub display: Option<ItemStack>,
+    /// For a `text_display` entity: what it shows and how.
+    pub text: Option<TextLook>,
     /// Mob settings (health, size, effects, pose...); defaults leave the game's own.
     pub mob: MobTraits,
     /// Entities riding it (written with it; the game positions them).
     pub passengers: Vec<Entity>,
+}
+
+/// What a text display shows and how (`<text_display>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextLook {
+    pub text: Vec<Rich>,
+    /// Which way it turns to the viewer (a version-neutral word: `fixed`, `vertical`,
+    /// `horizontal`, `center`).
+    pub billboard: String,
+    /// The dark plate behind the text (`false`: none).
+    pub background: bool,
+    /// Shown through blocks.
+    pub see_through: bool,
+    /// Drawn at all (`false`: the game keeps it, nobody sees it).
+    pub shown: bool,
+    /// Size multiplier, if not 1.
+    pub scale: Option<f64>,
 }
 
 /// Settings of a living entity, each left to the game when unset.
@@ -320,6 +339,7 @@ impl Entity {
             offers: Vec::new(),
             villager: None,
             display: None,
+            text: None,
             mob: MobTraits::default(),
             passengers: Vec::new(),
         }

@@ -26,7 +26,7 @@ pub use frame::{Affine, Frame};
 pub use grid::{BiomeId, BlockId, World};
 pub use level::{Difficulty, GameMode, GameRuleValue, LevelSettings};
 pub use things::{
-    BlockEntity, Book, Entity, Hitbox, ItemStack, MobEffect, MobTraits, Offer, SignSide,
+    BlockEntity, Book, Entity, Hitbox, ItemStack, MobEffect, MobTraits, Offer, SignSide, TextLook,
     VillagerLook,
 };
 pub use turn::Turn;

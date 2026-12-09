@@ -42,6 +42,8 @@ pub const WATCH_TICKS: u32 = 5;
 pub const REGION_TICKS: u32 = 10;
 /// How often entities waiting to be set up (`speed`) are looked for.
 pub const INIT_TICKS: u32 = 20;
+/// How often riders are checked for a vehicle that died or is gone (docs/SCRIPT.md, "Riders").
+pub const RIDER_TICKS: u32 = 10;
 /// Players within this many blocks of a boss see its bar.
 pub const BOSSBAR_RADIUS: u32 = 48;
 
@@ -145,6 +147,42 @@ impl<'a> Compiler<'a> {
         fx.iter()
             .filter_map(crate::realize::mob_effect)
             .any(|m| m.id == "minecraft:invisibility")
+    }
+
+    /// The entity element the entity element at `p` rides (docs/SCRIPT.md, "Riders"), if any.
+    pub fn vehicle_of(&self, p: &Path) -> Option<Path> {
+        self.tree.parent_where(p, |n| {
+            matches!(
+                n.kind,
+                Kind::Vanilla {
+                    registry: Registry::Entity,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// The entity element that is placed, or made, for the entity element at `p`: the one at
+    /// the bottom of what it rides, or itself.
+    pub fn mount_of(&self, p: &Path) -> Path {
+        let mut at = p.clone();
+        while let Some(v) = self.vehicle_of(&at) {
+            at = v;
+        }
+        at
+    }
+
+    /// The riders of entity element `p`, every level (for the runtime summoning it).
+    pub fn riders_of(&self, p: &Path) -> Vec<Path> {
+        let Some(n) = self.tree.node(p) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for r in crate::realize::riders(self.initial, n) {
+            out.push(r.path.clone());
+            out.extend(self.riders_of(&r.path));
+        }
+        out
     }
 
     /// Whether the entity element at `p` has many entities at runtime: a spawner's mob, or one
@@ -432,6 +470,21 @@ impl<'a> Compiler<'a> {
     /// Registers an element's entity and region events (from `element_events`): the dispatch
     /// functions that start the handlers. `false` for an event this module doesn't handle.
     pub fn entity_events(&mut self, n: &'a Instance) -> Vec<HandlerBinding> {
+        // A rider's handlers (the checker says so where it is written as a tag; this catches
+        // a component's root).
+        if self.is_entity(&n.path) && self.vehicle_of(&n.path).is_some() {
+            for b in &n.handlers {
+                self.warn(
+                    b.span,
+                    format!(
+                        "`on:{}` on an entity riding another isn't supported yet",
+                        b.event
+                    ),
+                    Some("bind the event on the entity it rides; this handler never runs".into()),
+                );
+            }
+            return Vec::new();
+        }
         let mut rest = Vec::new();
         let mut by_event: BTreeMap<String, Vec<HandlerBinding>> = BTreeMap::new();
         for b in &n.handlers {
@@ -719,6 +772,7 @@ impl<'a> Compiler<'a> {
 
     /// The polls, per-element watch/death/born/init functions, boss bars and their load lines.
     pub fn entity_runtime(&mut self) {
+        self.riders_poll();
         let names = self.names.clone();
         let mut load = Function::new();
         let any = !self.ents.watched.is_empty()
@@ -757,6 +811,41 @@ impl<'a> Compiler<'a> {
             self.born_fn(&p);
         }
         self.load.extend(&load);
+    }
+
+    /// `sys/ent/riders`: an entity written riding another (tag [`crate::realize::rider_tag`])
+    /// goes when its vehicle has died or is gone: a name over a mob goes with it. A dismounted
+    /// rider stays in the world, and a dying mob keeps its riders until it is removed.
+    fn riders_poll(&mut self) {
+        let any = self
+            .tree
+            .nodes
+            .keys()
+            .any(|p| self.is_entity(p) && self.vehicle_of(p).is_some());
+        if !any {
+            return;
+        }
+        let id = self.names.id("sys/ent/rider");
+        let mut f = Function::new();
+        f.comment("As a rider: it stays while it rides something that hasn't died.");
+        f.cmd(format!(
+            "execute on vehicle {} run {}",
+            cmd::unless_dead_self(),
+            cmd::return_value(1)
+        ));
+        f.cmd(cmd::kill_self());
+        f.cmd(cmd::return_value(0));
+        self.emit_fn(id.clone(), f);
+        let mut poll = Function::new();
+        poll.comment(&format!(
+            "Every {RIDER_TICKS} ticks: riders whose vehicle died or is gone go too."
+        ));
+        poll.cmd(format!(
+            "execute as @e[tag={}] run {}",
+            crate::realize::rider_tag(&self.names.ns),
+            cmd::call(&id.to_string())
+        ));
+        self.timer("sys/ent/riders", RIDER_TICKS, poll);
     }
 
     /// A periodic job ([`super::timers`]) from a function: its comment lines say what it
@@ -1327,6 +1416,10 @@ impl<'a> Compiler<'a> {
         }
         // Its re-applied values (name, data, equipment) in the look the state gives now.
         if let Some(l) = self.reapply_self(p) {
+            f.cmd(l);
+        }
+        // And its riders'.
+        for l in self.reapply_riders(p) {
             f.cmd(l);
         }
         if let Some(d) = self.ents.dispatch.get(&(p.clone(), "spawn".into())) {

@@ -484,6 +484,9 @@ impl<'a> Compiler<'a> {
                 for (p, e) in &self.switches.entities {
                     if e.within.iter().any(|&(s, _)| s == i) {
                         again.extend(self.reapply_all(p));
+                        for r in self.riders_of(p) {
+                            again.extend(self.reapply_all(&r));
+                        }
                     }
                 }
                 for l in again {

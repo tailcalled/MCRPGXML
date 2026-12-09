@@ -329,6 +329,13 @@ pub fn unless_storage(storage: &str, path: &str) -> String {
 }
 
 /// Removes the executing entity.
+/// The `execute` test that `@s` hasn't died: anything but a living entity whose health is 0
+/// (a dying mob stays in the world for 20 ticks [JAR `LivingEntity.tickDeath`], with `Health`
+/// 0 [SERVER, minecraft-tech.md §21]); an entity without health passes.
+pub fn unless_dead_self() -> String {
+    "unless data entity @s {Health:0.0f}".into()
+}
+
 pub fn kill_self() -> String {
     "kill @s".into()
 }

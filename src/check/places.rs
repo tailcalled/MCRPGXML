@@ -54,9 +54,10 @@ pub enum Sink {
 /// The values a command rewrites at runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reapply {
-    /// An entity's name (`CustomName`).
+    /// An entity's name (`CustomName`), a text display's `text`.
     EntityName,
-    /// An entity's `silent`, `baby`, `sitting`, `variant` (`data merge`).
+    /// An entity's `silent`, `baby`, `sitting`, `variant`, a text display's `billboard`,
+    /// `background`, `see_through`, `shown` (`data merge`).
     EntityData,
     /// An entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`,
     /// `effects`: each written on its own (`data merge` of one key, `attribute`, `effect`).

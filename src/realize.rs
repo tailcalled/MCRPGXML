@@ -1478,7 +1478,94 @@ pub fn make_entity(
     if !e.offers.is_empty() && e.id == "minecraft:villager" {
         e.villager = Some(villager_look(inst, &attr, diags));
     }
+    if e.id == TEXT_DISPLAY {
+        e.text = Some(text_look(&attr));
+        // A display's size is its transformation's, not a living entity's attribute.
+        e.mob.scale = None;
+        // Standing on its own, its text starts about at eye height (a rider is where its
+        // vehicle puts it).
+        e.pos[1] += TEXT_LIFT;
+    }
+    // Entities among its children ride it (docs/SCRIPT.md, "Riders").
+    for c in riders(initial, inst) {
+        if let Some(mut r) = make_entity(initial, c, min, turn, 0, ns, diags) {
+            // The checker says so of a vanilla tag; this catches a component's use.
+            if r.id != TEXT_DISPLAY {
+                diags.push(
+                    Diagnostic::error(c.span, format!("not yet: `<{}>` riding an entity", c.tag))
+                        .note("an entity among an entity's children rides it; only a `<text_display>` can yet"),
+                );
+                continue;
+            }
+            r.tags.push(rider_tag(ns));
+            e.passengers.push(r);
+        }
+    }
     Some(e)
+}
+
+/// The id of a text display entity (`<text_display>`).
+pub const TEXT_DISPLAY: &str = "minecraft:text_display";
+
+/// How high above the floor of its block a text display standing on its own is: the bottom of
+/// its text (the text goes up from there [UNVERIFIED in game]), a little under a player's eyes.
+const TEXT_LIFT: f64 = 1.5;
+
+/// Whether `inst` is a vanilla entity element.
+pub fn is_entity_elem(inst: &Instance) -> bool {
+    matches!(
+        inst.kind,
+        Kind::Vanilla {
+            registry: crate::syntax::ast::Registry::Entity,
+            ..
+        }
+    )
+}
+
+/// The entity elements riding entity element `inst` in the initial world: its entity
+/// children, and the entities that uses of components among them are.
+pub fn riders<'t>(initial: &Initial, inst: &'t Instance) -> Vec<&'t Instance> {
+    let mut out = Vec::new();
+    for c in initial.children(inst) {
+        if is_entity_elem(c) {
+            out.push(c);
+        } else if matches!(c.kind, Kind::Component { .. }) {
+            out.extend(riders(initial, c));
+        }
+    }
+    out
+}
+
+/// The tag on an entity written riding another (an entity element's entity child): the
+/// runtime removes it when its vehicle dies or is gone (`sys/ent/riders`).
+pub fn rider_tag(ns: &str) -> String {
+    format!("{ns}.rider")
+}
+
+/// What a `<text_display>` shows: its text-display params (prelude `vanilla entity`).
+fn text_look(attr: &dyn Fn(&str) -> Option<Value>) -> crate::world::TextLook {
+    let flag = |n: &str, d: bool| match attr(n) {
+        Some(Value::Bool(b)) => b,
+        _ => d,
+    };
+    let billboard = match attr("billboard") {
+        Some(Value::Enum { variant, .. }) => variant,
+        _ => "center".to_string(),
+    };
+    let scale = match attr("scale") {
+        Some(Value::Real(x)) => Some(f64::from(x.0) / 100.0),
+        Some(Value::Int(n)) => Some(f64::from(n)),
+        _ => None,
+    }
+    .filter(|s| *s > 0.0 && *s != 1.0);
+    crate::world::TextLook {
+        text: attr("text").and_then(|v| v.rich()).unwrap_or_default(),
+        billboard,
+        background: flag("background", true),
+        see_through: flag("see_through", false),
+        shown: flag("shown", true),
+        scale,
+    }
 }
 
 /// The stack a child filling an equipment slot gives: an item, or the first item in a

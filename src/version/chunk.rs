@@ -696,6 +696,11 @@ pub fn entity_data(e: &Entity) -> Compound {
         c.insert("item_display", "ground");
         c.insert("billboard", "vertical");
     }
+    if let Some(t) = &e.text {
+        for (k, v) in text_display_data(t, &[]).iter() {
+            c.insert(k, v.clone());
+        }
+    }
     if let Some(v) = &e.villager {
         c.insert(
             "VillagerData",
@@ -813,6 +818,59 @@ pub fn reapply_data(e: &Entity, keys: ReapplyKeys) -> Compound {
         && let Some(v) = &e.mob.variant
     {
         c.insert("variant", crate::world::block::namespaced(v).as_str());
+    }
+    c
+}
+
+/// The game's own background of a text display, ARGB (a quarter-opaque black, as behind a name
+/// tag) [CLIENT JAR 26.4 `Display$TextDisplay.INITIAL_BACKGROUND` 1073741824].
+const TEXT_BACKGROUND: i32 = 0x4000_0000;
+
+/// A text display's data [CLIENT JAR 26.4 `Display`, `Display$TextDisplay` save keys]: `text` (a
+/// text component), `billboard` (`fixed vertical horizontal center`), `background` (ARGB: 0 is
+/// none), `see_through`, `view_range` and `transformation` (its `scale`). Hidden is a
+/// `view_range` of 0: the client draws a display only within `view_range * 64` blocks
+/// (`Display.shouldRenderAtSqrDistance` compares the squared distance with `(view_range * 64 *
+/// view scale)^2`, strictly), so at 0 never, while the entity, its passengers' place and its
+/// text stay [UNVERIFIED in game: seen in the bytecode only].
+///
+/// `keys` names the fields a re-apply writes (the language's params: `text`, `billboard`,
+/// `background`, `see_through`, `shown`, `scale`), each with its value even where it is the
+/// game's default, so a merge turns any look into this one; empty: the data of a new display,
+/// which leaves out what the game's defaults already are.
+pub fn text_display_data(t: &crate::world::TextLook, keys: &[&str]) -> Compound {
+    let all = keys.is_empty();
+    let want = |k: &str| all || keys.contains(&k);
+    let mut c = Compound::new();
+    if want("text") {
+        c.insert("text", rich_text(&t.text));
+    }
+    if want("billboard") {
+        c.insert("billboard", t.billboard.as_str());
+    }
+    if want("background") && (!all || !t.background) {
+        c.insert(
+            "background",
+            if t.background { TEXT_BACKGROUND } else { 0i32 },
+        );
+    }
+    if want("see_through") && (!all || t.see_through) {
+        c.insert("see_through", t.see_through);
+    }
+    if want("shown") && (!all || !t.shown) {
+        c.insert("view_range", Tag::Float(if t.shown { 1.0 } else { 0.0 }));
+    }
+    if want("scale") && (!all || t.scale.is_some()) {
+        let s = t.scale.unwrap_or(1.0) as f32;
+        let floats = |v: &[f32]| Tag::List(v.iter().map(|&x| Tag::Float(x)).collect());
+        c.insert(
+            "transformation",
+            Compound::new()
+                .with("left_rotation", floats(&[0.0, 0.0, 0.0, 1.0]))
+                .with("right_rotation", floats(&[0.0, 0.0, 0.0, 1.0]))
+                .with("translation", floats(&[0.0, 0.0, 0.0]))
+                .with("scale", floats(&[s, s, s])),
+        );
     }
     c
 }
@@ -1218,6 +1276,47 @@ mod tests {
         let nbt = Tag::Compound(entity_nbt(&e)).to_snbt();
         let rider = &nbt[nbt.find("Passengers:[").expect("a rider")..];
         assert!(rider.contains("Pos:[629.5d,99d,92.5d]"), "{rider}");
+    }
+
+    /// A text display writes what differs from the game's defaults; a re-apply writes the
+    /// keys it names, defaults included, so a merge turns any look into this one.
+    #[test]
+    fn text_displays_write_their_look() {
+        let mut t = crate::world::TextLook {
+            text: crate::world::things::plain_text("Agnes"),
+            billboard: "center".into(),
+            background: true,
+            see_through: false,
+            shown: true,
+            scale: None,
+        };
+        let snbt = |c: Compound| Tag::Compound(c).to_snbt();
+        assert_eq!(
+            snbt(text_display_data(&t, &[])),
+            "{text:\"Agnes\",billboard:\"center\"}"
+        );
+        assert_eq!(
+            snbt(text_display_data(
+                &t,
+                &["background", "shown", "see_through"]
+            )),
+            "{background:1073741824,see_through:0b,view_range:1f}"
+        );
+        t.background = false;
+        t.see_through = true;
+        t.shown = false;
+        t.scale = Some(1.5);
+        t.billboard = "vertical".into();
+        assert_eq!(
+            snbt(text_display_data(&t, &[])),
+            "{text:\"Agnes\",billboard:\"vertical\",background:0,see_through:1b,view_range:0f,\
+             transformation:{left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f],\
+             translation:[0f,0f,0f],scale:[1.5f,1.5f,1.5f]}}"
+        );
+        let mut e = Entity::new("text_display", [0.5, 65.5, 0.5], 7);
+        e.text = Some(t);
+        let nbt = snbt(entity_nbt(&e));
+        assert!(nbt.contains("view_range:0f"), "{nbt}");
     }
 
     #[test]

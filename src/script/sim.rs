@@ -1750,6 +1750,13 @@ impl Sim {
             }
             // `if data storage <s> <path>`: a list's first element, or a compound's field.
             "data" if args[0] == "storage" => self.storage.get(args[1], args[2]).is_some(),
+            // `if data entity <sel> {Health:0.0f}`: a dead (dying) living entity.
+            "data" if args[0] == "entity" && args[2] == "{Health:0.0f}" => {
+                self.selector(args[1], cx).iter().any(|w| match w {
+                    Who::Entity(e) => self.health[*e] == 0.0,
+                    _ => false,
+                })
+            }
             "data" => false,
             "block" => match [args[0], args[1], args[2]].map(|a| a.parse::<i32>()) {
                 [Ok(x), Ok(y), Ok(z)] => self

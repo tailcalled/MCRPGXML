@@ -1277,6 +1277,22 @@ docs/SCRIPT.md, "Testing"), every check passing with a clean log.
   `Display` `billboard` (`fixed vertical horizontal center`), `transformation`, `brightness`,
   `view_range`, `shadow_radius`... [SERVER: our pickup's display loads with its tags and item,
   and `kill @e[tag=...]` removes it and its interaction box without a log line.]
+- **Text displays** [CLIENT JAR 26.4 `Display$TextDisplay`, `Display`; read with `javap` in place,
+  2026-12-09]: save keys `text` (a text component), `line_width` (200), `text_opacity` (-1),
+  `background` (ARGB int; `INITIAL_BACKGROUND` 1073741824 = `0x40000000`, the dark plate as
+  behind a name tag; 0: none), `shadow`, `see_through`, `default_background`, `alignment`; and
+  the `Display` keys `billboard` (`fixed`, the game's default, `vertical horizontal center`),
+  `transformation`, `brightness`, `view_range` (1.0), `shadow_radius`, `width`, `height`,
+  `glow_color_override`, `teleport_duration`. **`view_range` 0 hides it:**
+  `Display.shouldRenderAtSqrDistance(d)` is `d < (view_range * 64 * getViewScale())^2`, strictly,
+  and `EntityRenderer.shouldRender` asks it first [CLIENT JAR; not yet seen by eye]. Our
+  `<text_display shown={false}>` writes that (docs/SCRIPT.md, "Text displays and riders").
+  An invisible mob's own name never shows (`LivingEntityRenderer.shouldShowName`), but a text
+  display riding it is its own entity, so it should show [UNVERIFIED by eye]. It rides [SERVER
+  26.4, 2026-12-10: the lamplighter's shades, summoned invisible husks, and the gallery's ghost,
+  loaded from the world file, read back with `if data entity ... Passengers[{id:
+  "minecraft:text_display",...}]`; `data` on an entity includes its passengers, JAR
+  `Entity.saveWithoutId`].
 
 
 ## 21. Entities at runtime: health, riders, boss bars, spawned mobs (2026-11-28) [JAR, SERVER]

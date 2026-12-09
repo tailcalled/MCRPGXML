@@ -229,8 +229,8 @@ component wayshrine(lit: bool = false) {
     }
 }
 
-// Murk shades: zombies in disguise, their heads jars of fog. There is no NPC/mob split;
-// entities are entities. Items inside an entity go to the slot they name.
+// Murk shades: the drowned dead, walking in the gloom. There is no NPC/mob split; entities are
+// entities. An entity inside an entity rides it.
 component murk_shade(count: int = 1, respawn: duration? = none) {
     // When gloom depends on runtime state, this `if` is reactive: once the gloom lifts, the spawner
     // is removed and its shades dissolve. The root of a component may be an `if`.
@@ -245,16 +245,34 @@ component murk_shade(count: int = 1, respawn: duration? = none) {
     {% endif %}
 }
 
-// One Murk shade. (Not invisible: the game never shows the name of an invisible mob, and the
-// lens needs to show it.)
+// One Murk shade: nothing to see but murk drifting off it and a cold flame where its heart was.
+// The body is an invisible husk (it keeps a husk's reach, health and gait, and husks don't burn
+// in daylight). Its true name rides it on a text display, shown while a lens is near.
 component shade_body(
     true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
 ) {
-    <zombie name="Murk Shade" max_health={16} speed={1.1} silent burns_in_daylight={false}
-            tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
-        <gray_stained_glass slot="head"/>
+    <husk name="Murk Shade" max_health={16} speed={1.1} silent
+          effects={[effect("invisibility", hidden: true)]}
+          tick={15t} on:spawn={puff} on:death={dissolve} on:tick={drift}>
+        <text_display text={<text><aqua>{true_name}</aqua></text>} shown={seen} background={false}/>
         <drop share="each" chance={0.3}><glowcap/></drop>
-    </zombie>
+    </husk>
+
+    // Whether a player near this shade holds the Fen-Glass Lens: its name shows.
+    state seen: bool = false;
+
+    // Every 15 ticks: murk round the body (smoke rises off it on its own, and lasts about as
+    // long) and the soul flame at its chest, which also tells a player where it is in the dark.
+    // Then the lens. (Every few ticks would look denser, but each `particles(shade, ...)` finds
+    // the mob again, and twenty shades at once cost too much: docs/SCRIPT.md, "Text displays".)
+    fn drift(shade: ref Entity) {
+        particles(shade, "smoke", count: 3, spread: 0.3);
+        particles(shade, "soul_fire_flame", count: 1, spread: 0.05, offset: vec(0.0, 0.4, 0.0));
+        let lens = party.any(near: shade, within: 10, holding: fen_glass);
+        if seen != lens {
+            seen = lens;
+        }
+    }
 
     // For an entity in a spawner, handlers run once per spawned entity.
     fn puff(shade: ref Entity) {
@@ -264,15 +282,6 @@ component shade_body(
     fn dissolve(shade: ref Entity) {
         particles(shade, "soul", count: 12);
         sound(shade, "entity.allay.death", pitch: 0.5);
-    }
-
-    // Through the Fen-Glass Lens, a shade shows who it used to be.
-    fn reveal(shade: ref Entity) {
-        if party.any(near: shade, within: 10, holding: fen_glass) {
-            shade.show_name(true_name);
-        } else {
-            shade.show_name("Murk Shade");
-        }
     }
 }
 
