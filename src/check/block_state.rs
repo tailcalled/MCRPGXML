@@ -47,23 +47,50 @@ impl Checker<'_> {
     /// `m` is a block's state read (or assigned) on an element of type `bt`: where the element is
     /// known, it must be such a block, or a component that is one.
     pub(super) fn has_block_state(&mut self, bt: &Ty, m: &Ident) {
-        if let Some(id) = one_element(bt)
-            .and_then(|et| et.el)
-            .and_then(|r| self.block_of(r, 0))
-        {
-            self.block_has(&id, &m.name, m.span);
-        }
-    }
-
-    /// The vanilla block an element is, through the components rooted in one.
-    fn block_of(&self, r: ElementRef, depth: usize) -> Option<String> {
-        let info = self.tables[r.file.0 as usize].elements.get(&r.node)?;
-        match &info.target {
-            TagTarget::Vanilla {
+        let Some(r) = one_element(bt).and_then(|et| et.el) else {
+            return;
+        };
+        match self.root_of(r, 0) {
+            Some(TagTarget::Vanilla {
                 registry: Registry::Block,
                 id,
                 ..
-            } => Some(id.clone()),
+            }) => self.block_has(&id, &m.name, m.span),
+            // A lock is the container's own, never that of an element holding one (user,
+            // 2026-12-08): a native element (`<group>`, `<room>`) or a component rooted in one.
+            Some(TagTarget::Native(_)) if m.name == "locked" => {
+                let tag = self.tables[r.file.0 as usize]
+                    .elements
+                    .get(&r.node)
+                    .map_or_else(String::new, |i| self.tag_name(&i.target));
+                self.error(
+                    Diagnostic::error(
+                        m.span,
+                        format!("`<{tag}>` isn't a container: `locked` is a container's own (`<chest>`, `<barrel>`, a shulker box...), not that of an element holding one"),
+                    )
+                    .note("give the container itself a `ref` (`<chest ref=\"box\">`) and write `box.locked`"),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// The tag an element target is written as (for messages).
+    fn tag_name(&self, t: &TagTarget) -> String {
+        match t {
+            TagTarget::Component(c) | TagTarget::Native(c) => self.env.comp(*c).name.clone(),
+            TagTarget::Vanilla { id, .. } => id.clone(),
+            TagTarget::Placeholder(n) => n.clone(),
+            TagTarget::Error => String::new(),
+        }
+    }
+
+    /// What an element is, through the components rooted in another element: a vanilla or
+    /// native element (`None`: not known, e.g. a component rooted in an `{% if %}`).
+    fn root_of(&self, r: ElementRef, depth: usize) -> Option<TagTarget> {
+        let info = self.tables[r.file.0 as usize].elements.get(&r.node)?;
+        match &info.target {
+            t @ (TagTarget::Vanilla { .. } | TagTarget::Native(_)) => Some(t.clone()),
             TagTarget::Component(c) if depth < 16 => {
                 let comp = self.env.comp(*c);
                 let items = &self.prog.files.get(comp.file.0 as usize)?.items;
@@ -77,7 +104,7 @@ impl Checker<'_> {
                     file: comp.file,
                     node: root.id,
                 };
-                self.block_of(root, depth + 1)
+                self.root_of(root, depth + 1)
             }
             _ => None,
         }

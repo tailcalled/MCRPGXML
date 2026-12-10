@@ -492,7 +492,7 @@ native let Player.room: ref Room?;
 native let Prop.powered: bool;
 native let Prop.open: bool;
 // A container's lock (`<chest locked>`): while it holds nobody can open it; a script may assign
-// it (`chest.locked = false;`).
+// it (`chest.locked = false;`). Only on the container itself, not on an element holding one.
 native let Prop.locked: bool;
 
 // Its doors lock (iron doors in their place) and unlock (the doors as built): a room's doors, a

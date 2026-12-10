@@ -339,6 +339,9 @@ pub struct Unsup {
     /// It is a read whose changes the runtime can't observe (the field table's reason): a
     /// reactive value reading it says so in the checker's words.
     pub unseen: Option<crate::check::fields::Unseen>,
+    /// It is a mistake in the source, not a gap in the compiler: `what` is the whole error
+    /// (for what the checker can't see, e.g. through a `ref Prop` param).
+    pub wrong: bool,
 }
 
 impl Unsup {
@@ -347,6 +350,15 @@ impl Unsup {
             span,
             what: what.into(),
             unseen: None,
+            wrong: false,
+        }
+    }
+
+    /// A mistake in the source the checker couldn't see: an error saying `msg`.
+    pub fn wrong(span: Span, msg: impl Into<String>) -> Unsup {
+        Unsup {
+            wrong: true,
+            ..Unsup::new(span, msg)
         }
     }
 
@@ -356,6 +368,7 @@ impl Unsup {
             span,
             what: u.what(),
             unseen: Some(u),
+            wrong: false,
         }
     }
 }
@@ -802,6 +815,10 @@ impl<'a> Compiler<'a> {
     /// "not supported at runtime yet" for something a statement needs: the statement is left
     /// out.
     pub fn unsupported(&mut self, u: &Unsup) {
+        if u.wrong {
+            self.diags.push(Diagnostic::error(u.span, u.what.clone()));
+            return;
+        }
         self.warn(
             u.span,
             format!("{} isn't supported at runtime yet", u.what),

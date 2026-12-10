@@ -1540,8 +1540,9 @@ gallery's `fog_bank`. **Needs a client**: the look.
 `lock:{predicates:{"minecraft:custom_data":"{rml_lock:1b}"}}` (minecraft-tech.md §15.6: an item
 predicate tested against the main hand; nothing carries that key). `locked` is a
 field of the container, as `open` is of a door (user, 2026-12-07): `x.locked` reads it and
-`x.locked = false;` assigns it, where `x` is the container or a component that holds exactly one
-(none, or several, is an error; the checker says which blocks have it). Its state is the score
+`x.locked = false;` assigns it, where `x` is the container itself or a component whose root is one; never an
+element that holds one, even exactly one (user, 2026-12-08). The checker reports it where it knows the element
+(`<vault>` isn't a container); through a `ref Prop` param or `x.children` the script compiler does, as an error. Its state is the score
 `#<container>.lock` (1: locked), which starts as the world was built on the first load. An
 assignment stores it and calls its watchers, among them `<container>.lock`, which writes it
 (`data modify block ... lock set value ...` or `data remove block ... lock`) once the container's

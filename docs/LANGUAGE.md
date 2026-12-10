@@ -1558,7 +1558,8 @@ and it is an error on anything that takes none.
 - `islet` is removed from std: an islet is `<hill rise={2}>`.
 - `layout="cluster"` is `layout="village"` (`AreaLayout { route, village }`).
 - A container's lock is a field, as a door's `open` is: `chest.locked = false;` assigns it, `chest.locked` reads it;
-  `lock()`/`unlock()` are gone. Only containers have it (an error elsewhere).
+  `lock()`/`unlock()` are gone. Only a container itself has it, not an element that holds one, even exactly one
+  (user, 2026-12-08; an error elsewhere).
 - Items as the game sees them: `has(honey_bottle)` (and `count`, `holds`, `take`) counts every honey bottle, item
   components made of one included; an item component counts the ones built on it; `honey_bottle.vanilla` is the strict
   match (an error on an item component).
