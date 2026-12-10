@@ -107,7 +107,7 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
                 .into_iter()
                 .find_map(|c| stack(initial, c))?;
             let mut s = root.of_component(name);
-            s.usable = !handlers(inst, USE).is_empty();
+            s.usable = heard(inst, USE);
             s.instance = instance_id(inst);
             if let Some(n) = count(inst) {
                 s.count = n;
@@ -163,15 +163,45 @@ pub fn handlers<'i>(inst: &'i Instance, event: &str) -> Vec<(&'i Instance, &'i H
         .collect()
 }
 
+/// Whether each of what hears item event `event` of an item component instance inside the
+/// item is `static`: its handlers ([`handlers`]) and the `on event` members of its item
+/// components (the instance and those it wraps), which hear the root item's own events
+/// (docs/SCRIPT.md, "Events").
+pub fn listeners(inst: &Instance, event: &str) -> Vec<bool> {
+    let comps = chain(inst).unwrap_or_default();
+    let ons = comps
+        .iter()
+        .flat_map(|c| c.ons.iter())
+        .filter(|(e, _)| e == event)
+        .map(|(_, s)| *s);
+    handlers(inst, event)
+        .into_iter()
+        .map(|(_, h)| h.is_static)
+        .chain(ons)
+        .collect()
+}
+
+/// Whether an item component instance passes item event `event` on (`bubble event;`): out of
+/// the item, to where it was placed.
+pub fn passes_on(inst: &Instance, event: &str) -> bool {
+    inst.bubbles.iter().any(|b| b == event)
+}
+
+/// Whether anything hears item event `event` of an item component instance: inside it
+/// ([`listeners`]), or where it was placed ([`passes_on`]).
+pub fn heard(inst: &Instance, event: &str) -> bool {
+    !listeners(inst, event).is_empty() || passes_on(inst, event)
+}
+
 /// Whether an item component instance handles any item event.
 pub fn has_handlers(inst: &Instance) -> bool {
-    ITEM_EVENTS.iter().any(|e| !handlers(inst, e).is_empty())
+    ITEM_EVENTS.iter().any(|e| heard(inst, e))
 }
 
 /// The id saying which instance of an item component a stack came from, in its
 /// `custom_data`: 16 hex digits. `None` when nothing needs to know (docs/SCRIPT.md, "Which
-/// instance a stack came from"): the item has no handler of an item event, or only `static`
-/// ones, which run for the type.
+/// instance a stack came from"): nothing in the item hears an item event (a binding or an
+/// `on` member), or only `static` handlers do, which run for the type.
 ///
 /// Instances no handler could tell apart share an id, so their stacks are one item: it
 /// hashes the instance's params and the inherited properties its component reads, and those
@@ -179,11 +209,14 @@ pub fn has_handlers(inst: &Instance) -> bool {
 /// is, not as what it is now. Where the item's markup was drawn at random or holds elements
 /// given to it, its look counts too. An instance with `state` of its own (not `static`), or whose
 /// component emits an event (which goes where it was placed), is always an item of its own, by
-/// its path; so is one with such a component in its markup.
+/// its path; so is one with such a component in its markup, and one that passes an item event
+/// on with `bubble` (it goes where the instance was placed).
 pub fn instance_id(inst: &Instance) -> Option<String> {
-    if !ITEM_EVENTS
-        .iter()
-        .any(|e| handlers(inst, e).iter().any(|(_, h)| !h.is_static))
+    let passes = ITEM_EVENTS.iter().any(|e| passes_on(inst, e));
+    if !passes
+        && !ITEM_EVENTS
+            .iter()
+            .any(|e| listeners(inst, e).iter().any(|s| !s))
     {
         return None;
     }
@@ -223,7 +256,7 @@ pub fn instance_id(inst: &Instance) -> Option<String> {
         .walk()
         .iter()
         .any(|n| n.emits || n.states.iter().any(|s| s.static_at.is_none()));
-    if own {
+    if own || passes {
         key.push_str(&format!("instance {};", inst.path));
     }
     Some(format!("{:016x}", crate::rng::Rng::new(0).fork(&key).key()))

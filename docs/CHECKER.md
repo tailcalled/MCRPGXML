@@ -291,10 +291,15 @@ where this file and the design disagree, the design wins and this file lists the
   is the name of a property too (`road`, `road.width`), the longest dotted name that is a property comes
   first.
 - **Expressions and statements**: bidirectional checking. See "Numbers" and "String literals".
-- **Events**: the custom events that can arrive at a component's markup are, for each component
-  placed in it, that component's `emit`s plus what it `bubble`s (if that can arrive inside it).
-  `on x(params)` must take a prefix of every `emit x(...)` that can arrive; `bubble x` must name
-  one that can. Events have no declarations (user, 2026-12-07): what a component sends is inferred from its `emit`s
+- **Events** (one walk for every event, docs/SCRIPT.md "Events"): the events that can arrive at a component's
+  markup from the components placed in it are, for each, that component's `emit`s plus what it `bubble`s (if that can
+  arrive inside it, custom or built-in: `Checker::sent_out`), each from that placement (`Send::from`). A member `on x`
+  also hears the built-in `x` of the elements of its own markup that send it (`Checker::own_sources`: by kind,
+  `check::events::sends_unbound`, which leaves out a right-click on a place unless it is bound there; a `<pickup>`'s
+  `use` and `pickup`; an item's `use` only as the component's root, since an item is used in a hand). `on x(params)`
+  must take every way it arrives: optionally the element it comes from first, then a prefix of its values; with
+  nothing arriving it is an error ("no `use` event can arrive at the markup of `m`"). `bubble x` must name one that
+  can arrive. Events have no declarations (user, 2026-12-07): what a component sends is inferred from its `emit`s
   and, transitively, what it `bubble`s (`Checker::sent_out`; `rmlc api` lists the same as "events it sends").
   `on:x={f}` must name an event the element sends: the built-in events of its kind (`check::events::builtin_senders`:
   `talk` on entities, places and props; `use` also on items; `enter`/`leave` on places and props; `spawn`, `hurt`,
@@ -306,16 +311,14 @@ where this file and the design disagree, the design wins and this file lists the
   2026-11-29). Built-in events send values too (`check::events::builtin_values`):
   `hurt(by: ref Entity?, amount: real)`, `death(by: ref Entity?)`, `join(first: bool)` (an `on join`
   member: the player joins, the first time or again); the others none. An `on hurt` member
-  takes an element param, then the same values. An `on talk` (`use`, `enter`, `leave`, `spawn`, `hurt`, `death`,
-  `tick`) member is an error, as is `bubble` of one: those events run only what is bound on their element (user,
-  2026-12-07: no silent no-ops; checked in a compiled pack: the member's function is made and never called);
-  `pickup` goes outward like an `emit`, and so does a custom `emit talk;`, which such a member may catch. A mismatch says what the event sends
+  takes an element param, then the same values. A mismatch says what the event sends
   ("then any of `death`'s values from the start, in order: (by: ref Entity?)"). A member's element
-  param must fit **every element the event can come from** (`Checker::builtin_firers`): each
-  element of the component's markup with an `on:talk` binding (where the event fires before
-  it bubbles out), each `<pickup>` for `pickup`, and what placed components pass on with
-  `bubble talk;` (`on talk(p: ref Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
-  that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
+  param must fit **every element the event can come from** (`Checker::own_sources` and the placements that pass it
+  on): `on talk(p: ref Prop)` over a `<zombie/>` is an error: "the element that fired it (here a `ref Prop | ref
+  Entity`)". A custom event named like a built-in (`emit talk;`) is one more sender: the handler must fit both. A
+  binding's element param must fit its own element and each element inside it whose event passes it: one that sends
+  it (`Checker::fires_inside`: bound there, or heard by a member of its component or of one it is the root of, or
+  passed on by `bubble`; conservative where the runtime decides per placement).
 - **A block's own state** (`powered`, `open`; `src/check/block_state.rs`): an attribute of every vanilla block's signature and a
   member of `Prop`, but an error on a block that hasn't got it, by the version layer's table ("`<chest>` has no `open`:
   doors, trapdoors and fence gates have it"), also through a `ref` to a known element. In code these fields (and
@@ -566,8 +569,6 @@ built-ins.
   blocks", "What a build may read").
 - Static quest checks (§13: a step nothing can complete).
 - Block state property names and values.
-- Whether a built-in event can actually fire on that kind of element (any element may bind any
-  built-in event for now).
 - The NPC lint (an entity with a `talk`/`use` handler that doesn't write both `ai` and
   `invulnerable`) is a build warning (`src/script/events.rs`), since only expansion knows which
   entity a component placement ends up as.

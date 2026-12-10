@@ -176,6 +176,7 @@ component gallery() {
             <effects/>
             <countdown/>
             <events/>
+            <lever_bank/>
             <random_choices/>
             <doors/>
             <texts/>

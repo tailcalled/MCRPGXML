@@ -23,12 +23,12 @@
 //!   them, pickable only by them, so the game puts it back into their inventory (after
 //!   respawning, for a death).
 
+use super::Compiler;
 use super::events::Receiver;
 use super::flow::{Num, Opnd};
 use super::names::Names;
-use super::{Compiler, HandlerInfo};
 use crate::datapack::{Function, ResourceId};
-use crate::expand::{HandlerBinding, Instance, Kind, Path};
+use crate::expand::{Instance, Kind, Path};
 use crate::version::commands as cmd;
 
 /// One usable item (see [`Compiler::usable_items`]).
@@ -36,8 +36,8 @@ struct UsableItem<'t> {
     name: String,
     instance: Option<String>,
     inst: &'t Instance,
-    /// Its `use` handlers, each with the element it is on.
-    handlers: Vec<(Path, HandlerBinding)>,
+    /// Its root item, whose `use` it is.
+    root: Path,
 }
 
 /// How far from where a player died their dropped bound items are looked for (the game
@@ -134,9 +134,10 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The usable items: every item component instance with a `use` handler, grouped by what
-    /// its stacks carry (the type, and the [instance id] when a handler runs per instance),
-    /// each group with its first instance (path order) and its `use` handlers. An instance
+    /// The usable items: every item component instance whose `use` something hears
+    /// ([`crate::items::heard`]), grouped by what its stacks carry (the type, and the
+    /// [instance id] when a handler runs per instance), each group with its first instance
+    /// (path order). An instance
     /// that another item component wraps is that one's stack, and a trade's cost is only
     /// matched by type: neither makes stacks of its own.
     ///
@@ -148,8 +149,7 @@ impl<'a> Compiler<'a> {
             let Kind::Component { name, .. } = &n.kind else {
                 continue;
             };
-            let handlers = crate::items::handlers(n, crate::items::USE);
-            if handlers.is_empty() {
+            if !crate::items::heard(n, crate::items::USE) {
                 continue;
             }
             let parent = self
@@ -166,15 +166,16 @@ impl<'a> Compiler<'a> {
                 }
             }
             let instance = crate::items::instance_id(n);
+            let Some(root) = crate::items::chain(n).and_then(|c| c.last().map(|r| r.path.clone()))
+            else {
+                continue;
+            };
             if seen.insert((name.clone(), instance.clone())) {
                 out.push(UsableItem {
                     name: name.clone(),
                     instance,
                     inst: n,
-                    handlers: handlers
-                        .into_iter()
-                        .map(|(e, h)| (e.path.clone(), h.clone()))
-                        .collect(),
+                    root,
                 });
             }
         }
@@ -202,7 +203,7 @@ impl<'a> Compiler<'a> {
             name,
             instance,
             inst,
-            handlers,
+            root: root_item,
         } in &items
         {
             let root = crate::items::chain(inst)
@@ -228,32 +229,16 @@ impl<'a> Compiler<'a> {
             }
             f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
             f.cmd(cmd::schedule_replace(&restore.to_string(), 1));
-            for (elem, b) in handlers {
-                let r = Receiver::Bound {
-                    owner: b.owner.clone(),
-                    func: b.func.clone(),
-                    firing: elem.clone(),
-                    span: b.span,
-                };
-                match self.receiver_call(&r, &[], b.span) {
-                    Ok((key, args)) => {
-                        f.comment(&format!("on:use={{{}}}  ({})", b.func, self.loc(b.span)));
-                        self.start_unit(&names, &mut f, &key, &args, true);
-                        if let Some(u) = self.units.get(&key) {
-                            self.handlers.push(HandlerInfo {
-                                event: "use".into(),
-                                element: elem.clone(),
-                                function: u.id.clone(),
-                            });
-                        }
-                    }
-                    Err(u) => self.warn(
-                        u.span,
-                        format!("{} isn't supported as a handler at runtime yet", u.what),
-                        Some("this handler never runs in the compiled map".into()),
-                    ),
-                }
-            }
+            let receivers = self.builtin_receivers(root_item, crate::items::USE, Some(&inst.path));
+            self.start_receivers(
+                &mut f,
+                crate::items::USE,
+                root_item,
+                &receivers,
+                &[],
+                None,
+                inst.span,
+            );
             f.cmd(cmd::return_value(1));
             self.emit_fn(adv.clone(), f);
             self.top_level.push(adv.clone());

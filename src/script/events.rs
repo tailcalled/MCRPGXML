@@ -1,19 +1,24 @@
-//! Events: how handlers get started.
+//! Events: how handlers get started. Each event has two halves: **detection**, how the runtime
+//! notices it (below, per event), and **dispatch**, who hears it: one walk for every event,
+//! resolved at compile time ([`Compiler::receivers`], [`Compiler::builtin_receivers`];
+//! docs/SCRIPT.md, "Events"). From the element the event fires at, it goes up through the
+//! markup of the component that element is written in, running `on:event={f}` bindings on the
+//! way, to that component's `on event` members, and out of the component only with `bubble
+//! event;` (LANGUAGE.md §9). A custom `emit` fires at its component's placement; a built-in
+//! event at the element it happened to, which is also the event of each component it is the
+//! root of. An element sends a built-in event only when something listens to it
+//! ([`Compiler::fired`]). Each receiver becomes a direct start.
 //!
 //! - **`use` / `talk`**: realize places an `interaction` entity over the element (slightly
 //!   larger than its box, so the click lands on it), tagged per element. A hidden advancement
 //!   (`player_interacted_with_entity` with that tag) runs `<element>.click` as the clicking
-//!   player; it revokes the advancement (so it fires again) and starts every handler bound
-//!   to the element (research rpg-runtime.md §5). A villager with trades gets no box: the
+//!   player; it revokes the advancement (so it fires again) and starts the event's receivers
+//!   (research rpg-runtime.md §5). A villager with trades gets no box: the
 //!   advancement matches the villager itself, so its trade screen still opens. Nor does a block
 //!   that answers a hand (a lever, a bell, a wooden door): the click is on the block itself
 //!   ([`super::moving`]).
 //! - **`start`**: once per world, on the first tick with a player online (`#started`).
-//! - **Custom events** are resolved here at compile time (expansion knows the whole tree): an
-//!   `emit` leaves its component, arrives where the component was placed and bubbles through
-//!   the markup of the component that placed it, running `on:event={f}` bindings on the way;
-//!   that component's `on event` members catch it; with `bubble event;` it goes on from that
-//!   component's own placement (LANGUAGE.md §9). Each receiver becomes a direct call.
+//! - **Custom events**: an `emit` leaves its component and fires where the component was placed.
 //! - Entity events (`hurt`, `death`, `tick`, `spawn`) and players entering or leaving an
 //!   element (`enter`, `leave`) are polled: [`super::entities`].
 //!
@@ -45,11 +50,19 @@ pub fn is_trader(n: &crate::expand::Instance) -> bool {
             .any(|c| c.kind == Kind::Native("trade".into()))
 }
 
+/// The built-in element events the runtime notices at elements in the world (a `<pickup>`'s
+/// are in [`super::pickup`], an item's `use` in [`super::held`]).
+pub const WORLD_EVENTS: [&str; 8] = [
+    "talk", "use", "enter", "leave", "spawn", "hurt", "death", "tick",
+];
+
 /// One handler an event reaches.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Receiver {
-    /// `on:event={func}` written in the markup of the component instance at `owner`.
+    /// `on:event={func}` on the element at `on`, written in the markup of the component
+    /// instance at `owner`.
     Bound {
+        on: Path,
         owner: Path,
         func: String,
         firing: Path,
@@ -61,6 +74,16 @@ pub enum Receiver {
         member: MemberRef,
         firing: Path,
     },
+}
+
+/// A built-in event an element sends, and who hears it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fired {
+    pub event: &'static str,
+    pub receivers: Vec<Receiver>,
+    /// The bindings on the element itself (or on a component instance it is the root of):
+    /// where to warn when the event can't be noticed there.
+    pub bound: Vec<Span>,
 }
 
 impl<'a> Compiler<'a> {
@@ -120,8 +143,26 @@ impl<'a> Compiler<'a> {
 
     /// Every handler `emit event` from the component instance at `from` reaches, in order.
     pub fn receivers(&self, from: &Path, event: &str) -> Vec<Receiver> {
+        self.walk(from, event, false, None)
+    }
+
+    /// Every handler built-in `event` of the element at `at` reaches, in order. `item`: the
+    /// element is the root item of the item component instance `item`, used in a hand.
+    pub fn builtin_receivers(&self, at: &Path, event: &str, item: Option<&Path>) -> Vec<Receiver> {
+        self.walk(at, event, true, item)
+    }
+
+    /// The one way out every event takes (docs/SCRIPT.md, "Events"): from the element at
+    /// `from`, up through the markup of the component it is written in, running each
+    /// `on:event={f}` on the way, then that component's `on event` members; on from that
+    /// component's own placement only with `bubble event;`. Nothing stops it before. `own`: a
+    /// built-in event of the element at `from`, which is also the event of each component
+    /// instance it is the root of, so it goes on from the outermost one's placement without
+    /// `bubble`; except out of `item`, an item used in a hand.
+    fn walk(&self, from: &Path, event: &str, own: bool, item: Option<&Path>) -> Vec<Receiver> {
         let mut out = Vec::new();
         let mut src = from.clone();
+        let mut own = own;
         for _ in 0..super::MAX_CALL_DEPTH {
             if src == self.tree.root.path {
                 break;
@@ -130,7 +171,7 @@ impl<'a> Compiler<'a> {
                 break;
             };
             let owner = node.owner.clone();
-            // Up through the markup of `owner`, from the placement to the component.
+            // Up through the markup of `owner`, from the element to the component.
             let mut cur = Some(src.clone());
             while let Some(p) = cur {
                 if p == owner {
@@ -141,6 +182,7 @@ impl<'a> Compiler<'a> {
                 {
                     for b in n.handlers.iter().filter(|b| b.event == event) {
                         out.push(Receiver::Bound {
+                            on: p.clone(),
                             owner: b.owner.clone(),
                             func: b.func.clone(),
                             firing: src.clone(),
@@ -157,12 +199,162 @@ impl<'a> Compiler<'a> {
                     firing: src.clone(),
                 });
             }
-            if !self.bubbles(&owner, event) {
+            own = own && Some(&owner) != item && self.is_root(&src);
+            if !own && !self.bubbles(&owner, event) {
                 break;
             }
             src = owner;
         }
         out
+    }
+
+    /// Whether the node at `p` is the root of the component instance whose markup it is in
+    /// (through a reactive `{% if %}` at the root).
+    pub fn is_root(&self, p: &Path) -> bool {
+        let Some(owner) = self.tree.node(p).map(|n| &n.owner) else {
+            return false;
+        };
+        let mut cur = self.tree.parent.get(p);
+        while let Some(q) = cur {
+            if q == owner {
+                return true;
+            }
+            match self.tree.node(q).map(|n| &n.kind) {
+                Some(Kind::Switch | Kind::Case { .. }) => cur = self.tree.parent.get(q),
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether a component instance has markup: its events are its root's.
+    pub fn has_root(n: &crate::expand::Instance) -> bool {
+        matches!(n.kind, Kind::Component { .. }) && n.children.iter().any(|c| c.owner == n.path)
+    }
+
+    /// The element at `at` and the component instances it is the root of, outward (up to
+    /// `item`, an item component instance used in a hand): one thing in the world.
+    pub fn own_chain(&self, at: &Path, item: Option<&Path>) -> Vec<Path> {
+        let mut out = vec![at.clone()];
+        let mut p = at.clone();
+        for _ in 0..super::MAX_CALL_DEPTH {
+            if Some(&p) == item || !self.is_root(&p) {
+                break;
+            }
+            let Some(owner) = self.tree.node(&p).map(|n| n.owner.clone()) else {
+                break;
+            };
+            out.push(owner.clone());
+            p = owner;
+        }
+        out
+    }
+
+    /// Whether the element at `p` sends built-in `event` when an `on` member hears it, by what
+    /// it is ([`crate::check::sends_unbound`]; an element of no known kind sends none).
+    pub fn sends_unbound(&self, p: &Path, event: &str) -> bool {
+        use crate::check::Firer;
+        let Some(n) = self.tree.node(p) else {
+            return false;
+        };
+        let env = &self.ck.env;
+        let (firer, ty) = match &n.kind {
+            Kind::Native(name) if name == "pickup" => (Firer::Pickup, None),
+            Kind::Vanilla { registry, .. } => {
+                let firer = if *registry == crate::syntax::ast::Registry::Item {
+                    Firer::Item
+                } else {
+                    Firer::World
+                };
+                (
+                    firer,
+                    Some(env.kind_named(crate::check::registry_kind(*registry).1)),
+                )
+            }
+            Kind::Native(name) if name != "group" => (
+                Firer::World,
+                env.native_comp(name).map(|c| env.comp(c).kind.clone()),
+            ),
+            Kind::Component { comp, .. } => (Firer::World, Some(env.comp(*comp).kind.clone())),
+            _ => return false,
+        };
+        let ty = ty.unwrap_or(crate::check::types::Ty::Unknown);
+        crate::check::sends_unbound(env, firer, &ty, event, false)
+    }
+
+    /// Built-in `event` of the element at `at`, if it sends it: when it is bound on it (or on a
+    /// component instance it is the root of), or an `on event` member hears it and it sends it
+    /// unbound (a member listens to every element of its component, but a place's click only
+    /// where bound: [`crate::check::sends_unbound`]). Once sent, the bindings around it hear
+    /// it too.
+    pub fn fired(&self, at: &Path, event: &'static str) -> Option<Fired> {
+        let receivers = self.builtin_receivers(at, event, None);
+        let chain = self.own_chain(at, None);
+        let bound: Vec<Span> = receivers
+            .iter()
+            .filter_map(|r| match r {
+                Receiver::Bound { on, span, .. } if chain.contains(on) => Some(*span),
+                _ => None,
+            })
+            .collect();
+        let heard = receivers.iter().any(|r| matches!(r, Receiver::On { .. }));
+        (!bound.is_empty() || (heard && self.sends_unbound(at, event))).then_some(Fired {
+            event,
+            receivers,
+            bound,
+        })
+    }
+
+    /// Where a receiver is written: its binding, or its member.
+    pub fn receiver_span(&self, r: &Receiver, fallback: Span) -> Span {
+        match r {
+            Receiver::Bound { span, .. } => *span,
+            Receiver::On { inst, member, .. } => {
+                self.decl(inst, member).map_or(fallback, |d| d.span)
+            }
+        }
+    }
+
+    /// Starts every receiver of an event of the element at `element` in `f`, at the top of a
+    /// click or a poll, each with the event's `values` (`own`: [`Self::receiver_call_as`]);
+    /// each is a handler in the build report. A receiver the runtime can't run is a warning.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_receivers(
+        &mut self,
+        f: &mut Function,
+        event: &str,
+        element: &Path,
+        receivers: &[Receiver],
+        values: &[(Opnd, Num)],
+        own: Option<Opnd>,
+        fallback: Span,
+    ) {
+        let names = self.names.clone();
+        for r in receivers {
+            let span = self.receiver_span(r, fallback);
+            match self.receiver_call_as(r, values, span, own.clone()) {
+                Ok((key, args)) => {
+                    let shown = match r {
+                        Receiver::Bound { func, .. } => format!("on:{event}={{{func}}}"),
+                        Receiver::On { inst, .. } => format!("on {event} of <{inst}>"),
+                    };
+                    f.comment(&format!("{shown}  ({})", self.loc(span)));
+                    self.start_unit(&names, f, &key, &args, true);
+                    if let Some(u) = self.units.get(&key) {
+                        self.handlers.push(HandlerInfo {
+                            event: event.to_string(),
+                            element: element.clone(),
+                            function: u.id.clone(),
+                        });
+                    }
+                }
+                Err(u) => self.warn(
+                    u.span,
+                    format!("{} isn't supported as a handler at runtime yet", u.what),
+                    Some("this handler never runs in the compiled map".into()),
+                ),
+            }
+        }
     }
 
     /// The unit a receiver runs and its params: the firing element for an element param, then
@@ -188,6 +380,7 @@ impl<'a> Compiler<'a> {
                 func,
                 firing,
                 span,
+                ..
             } => (
                 owner.clone(),
                 MemberRef::Fn(func.clone()),
@@ -286,13 +479,29 @@ impl<'a> Compiler<'a> {
         Ok((key, args))
     }
 
-    /// `use`/`talk` bindings: click boxes, advancements and dispatch functions; warnings for
-    /// the built-in events that don't run yet.
+    /// The built-in events of elements in the world ([`WORLD_EVENTS`]), each sent where
+    /// something listens ([`Self::fired`]): `use`/`talk` by click boxes and advancements, the
+    /// others by the polls of [`super::entities`]; warnings for bindings on elements where
+    /// they can't be noticed yet.
     pub fn element_events(&mut self) {
         let nodes: Vec<&'a crate::expand::Instance> = self.tree.nodes.values().copied().collect();
+        // Only events something listens to.
+        let mut listened: BTreeSet<&str> = BTreeSet::new();
+        for n in &nodes {
+            listened.extend(n.handlers.iter().map(|h| h.event.as_str()));
+            listened.extend(n.ons.iter().map(|(e, _)| e.as_str()));
+        }
+        let events: Vec<&'static str> = WORLD_EVENTS
+            .into_iter()
+            .filter(|e| listened.contains(e))
+            .collect();
+        if events.is_empty() {
+            return;
+        }
         for n in nodes {
             // A pickup's click picks it up, and runs its `use` handlers ([`super::pickup`]).
-            if n.handlers.is_empty() || super::pickup::is_pickup(n) {
+            // A component instance with markup is its root, which sends its events.
+            if super::pickup::is_pickup(n) || Self::has_root(n) {
                 continue;
             }
             // An item's `use` is a right-click with it in hand ([`super::held`]), for the root
@@ -325,159 +534,153 @@ impl<'a> Compiler<'a> {
                 }
                 continue;
             }
-            // The same for an item component that another one wraps.
-            let parent = self.tree.parent.get(&n.path);
-            if parent
-                .and_then(|p| self.tree.node(p))
-                .and_then(crate::items::chain)
-                .is_some_and(|c| c[1].path == n.path)
-            {
+            let fired: Vec<Fired> = events
+                .iter()
+                .filter_map(|e| self.fired(&n.path, e))
+                .collect();
+            if fired.is_empty() {
                 continue;
             }
-            let mut clicks = Vec::new();
-            for b in self.entity_events(n) {
-                if b.event == "use" || b.event == "talk" {
-                    clicks.push(b);
+            // A rider's handlers (the checker says so where it is written as a tag; this
+            // catches a component's root).
+            if self.is_entity(&n.path) && self.vehicle_of(&n.path).is_some() {
+                for f in &fired {
+                    for span in &f.bound {
+                        self.warn(
+                            *span,
+                            format!(
+                                "`on:{}` on an entity riding another isn't supported yet",
+                                f.event
+                            ),
+                            Some(
+                                "bind the event on the entity it rides; this handler never runs"
+                                    .into(),
+                            ),
+                        );
+                    }
                 }
-            }
-            if clicks.is_empty() {
                 continue;
             }
-            self.npc_lint(n, &clicks[0]);
-            let Some((min, size)) = self.tree.own_box(&n.path) else {
-                for b in &clicks {
+            let (clicks, polled): (Vec<Fired>, Vec<Fired>) = fired
+                .into_iter()
+                .partition(|f| f.event == "use" || f.event == "talk");
+            self.entity_events(n, polled);
+            if !clicks.is_empty() {
+                self.click(n, &clicks);
+            }
+        }
+    }
+
+    /// `use`/`talk` of an element: a click box (or the block or villager itself) and the
+    /// advancement that runs `<element>.click`, which starts their receivers.
+    fn click(&mut self, n: &'a crate::expand::Instance, clicks: &[Fired]) {
+        self.npc_lint(n, &clicks[0]);
+        let Some((min, size)) = self.tree.own_box(&n.path) else {
+            for f in clicks {
+                for span in &f.bound {
                     self.warn(
-                        b.span,
+                        *span,
                         format!(
                             "`on:{}` on an element that takes no place in the world isn't supported yet",
-                            b.event
+                            f.event
                         ),
                         Some("it gets no click box; this handler never runs".into()),
                     );
                 }
-                continue;
-            };
-            let within = self.switches.within(&n.path);
-            let live = within.iter().all(|&(s, _)| self.switch_live(s));
-            let initial = self.switches.shown_initially(&n.path);
-            if !initial && !live {
-                for b in &clicks {
+            }
+            return;
+        };
+        let within = self.switches.within(&n.path);
+        let live = within.iter().all(|&(s, _)| self.switch_live(s));
+        let initial = self.switches.shown_initially(&n.path);
+        if !initial && !live {
+            for f in clicks {
+                for span in &f.bound {
                     self.warn(
-                        b.span,
+                        *span,
                         format!(
                             "`on:{}` here never runs: this element is in a reactive `{{% if %}}` that doesn't change at runtime yet",
-                            b.event
+                            f.event
                         ),
                         Some("its `{% if %}` (or one around it) isn't followed at runtime: an earlier warning or error says why".into()),
                     );
                 }
-                continue;
             }
-            // A block that answers a hand (a lever flips) is used itself, without a box over it.
-            let hand = self.hand_block(&n.path);
-            let elem = names::fn_path(&n.path);
-            let tag = self.names.click_tag(&elem);
-            let click = self.names.id(&format!("{elem}.click"));
-            let adv = self.names.id(&elem);
-            let mut f = Function::new();
+            return;
+        }
+        // A block that answers a hand (a lever flips) is used itself, without a box over it.
+        let hand = self.hand_block(&n.path);
+        let elem = names::fn_path(&n.path);
+        let tag = self.names.click_tag(&elem);
+        let click = self.names.id(&format!("{elem}.click"));
+        let adv = self.names.id(&elem);
+        let mut f = Function::new();
+        if hand.is_none() {
             f.comment(&format!(
                 "A player right-clicked <{}> ({}); runs as that player.",
                 n.tag,
                 self.loc(n.span)
             ));
-            if hand.is_none() {
-                f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
-            } else {
-                f = Function::new();
-            }
-            let names = self.names.clone();
-            for b in &clicks {
-                let r = Receiver::Bound {
-                    owner: b.owner.clone(),
-                    func: b.func.clone(),
-                    firing: n.path.clone(),
-                    span: b.span,
-                };
-                match self.receiver_call(&r, &[], b.span) {
-                    Ok((key, args)) => {
-                        f.comment(&format!(
-                            "on:{}={{{}}}  ({})",
-                            b.event,
-                            b.func,
-                            self.loc(b.span)
-                        ));
-                        self.start_unit(&names, &mut f, &key, &args, true);
-                        if let Some(u) = self.units.get(&key) {
-                            self.handlers.push(HandlerInfo {
-                                event: b.event.clone(),
-                                element: n.path.clone(),
-                                function: u.id.clone(),
-                            });
-                        }
-                    }
-                    Err(u) => self.warn(
-                        u.span,
-                        format!("{} isn't supported as a handler at runtime yet", u.what),
-                        Some("this handler never runs in the compiled map".into()),
-                    ),
-                }
-            }
-            if let Some(block) = hand {
-                self.hand_clicks.push(super::moving::HandClick {
-                    path: n.path.clone(),
-                    block,
-                    body: f,
-                });
-                continue;
-            }
-            f.cmd(cmd::return_value(1));
-            self.emit_fn(click.clone(), f);
-            self.top_level.push(click.clone());
-            self.advancements
-                .insert(adv, cmd::advancement_on_interact(&tag, &click.to_string()));
-            if is_trader(n) {
-                // A box over a trader would keep the trade screen from opening: the click is
-                // detected on the villager itself (opening the trade screen is a successful
-                // interaction, which fires the advancement [JAR `Villager.mobInteract`,
-                // `ServerGamePacketListenerImpl` triggers on `InteractionResult.Success`]).
-                self.self_clicks.insert(n.path.clone(), tag.clone());
-                self.entity_tags
-                    .entry(n.path.clone())
-                    .or_default()
-                    .push(tag);
-                continue;
-            }
-            let (w, d, h) = (size.w as f32, size.d as f32, size.h as f32);
-            let i = Interaction {
-                path: n.path.clone(),
-                tag,
-                pos: [
-                    f64::from(min.x) + f64::from(size.w) / 2.0,
-                    f64::from(min.y),
-                    f64::from(min.z) + f64::from(size.d) / 2.0,
-                ],
-                hitbox: Hitbox {
-                    width: w.max(d) + HITBOX_MARGIN,
-                    height: h + HITBOX_MARGIN,
-                },
-                tags: if live {
-                    self.switch_tags(&within)
-                } else {
-                    Vec::new()
-                },
-                initial,
-            };
-            if live && !within.is_empty() {
-                self.reactive_clicks.push((within, i.clone()));
-            }
-            self.interactions.push(i);
+            f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
         }
+        for c in clicks {
+            self.start_receivers(&mut f, c.event, &n.path, &c.receivers, &[], None, n.span);
+        }
+        if let Some(block) = hand {
+            self.hand_clicks.push(super::moving::HandClick {
+                path: n.path.clone(),
+                block,
+                body: f,
+            });
+            return;
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(click.clone(), f);
+        self.top_level.push(click.clone());
+        self.advancements
+            .insert(adv, cmd::advancement_on_interact(&tag, &click.to_string()));
+        if is_trader(n) {
+            // A box over a trader would keep the trade screen from opening: the click is
+            // detected on the villager itself (opening the trade screen is a successful
+            // interaction, which fires the advancement [JAR `Villager.mobInteract`,
+            // `ServerGamePacketListenerImpl` triggers on `InteractionResult.Success`]).
+            self.self_clicks.insert(n.path.clone(), tag.clone());
+            self.entity_tags
+                .entry(n.path.clone())
+                .or_default()
+                .push(tag);
+            return;
+        }
+        let (w, d, h) = (size.w as f32, size.d as f32, size.h as f32);
+        let i = Interaction {
+            path: n.path.clone(),
+            tag,
+            pos: [
+                f64::from(min.x) + f64::from(size.w) / 2.0,
+                f64::from(min.y),
+                f64::from(min.z) + f64::from(size.d) / 2.0,
+            ],
+            hitbox: Hitbox {
+                width: w.max(d) + HITBOX_MARGIN,
+                height: h + HITBOX_MARGIN,
+            },
+            tags: if live {
+                self.switch_tags(&within)
+            } else {
+                Vec::new()
+            },
+            initial,
+        };
+        if live && !within.is_empty() {
+            self.reactive_clicks.push((within, i.clone()));
+        }
+        self.interactions.push(i);
     }
 
     /// An entity players talk to or use should say whether it can be hurt and whether it
     /// moves (a handler changes neither; user, 2026-11-29): a warning unless both `ai` and
     /// `invulnerable` are written.
-    fn npc_lint(&mut self, n: &crate::expand::Instance, b: &crate::expand::HandlerBinding) {
+    fn npc_lint(&mut self, n: &crate::expand::Instance, fired: &Fired) {
         if !self.is_entity(&n.path) {
             return;
         }
@@ -493,12 +696,16 @@ impl<'a> Compiler<'a> {
             return;
         }
         let shown: Vec<String> = missing.iter().map(|a| format!("`{a}`")).collect();
+        let handled = if fired.bound.is_empty() {
+            format!("is heard by an `on {}` member", fired.event)
+        } else {
+            format!("has an `on:{}` handler", fired.event)
+        };
         self.warn(
             n.span,
             format!(
-                "`<{}>` has an `on:{}` handler but doesn't set {}",
+                "`<{}>` {handled} but doesn't set {}",
                 n.tag,
-                b.event,
                 shown.join(" or ")
             ),
             Some(

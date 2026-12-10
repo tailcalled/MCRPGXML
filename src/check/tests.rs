@@ -1365,7 +1365,7 @@ component c() { <area style={s}><group style={s}><chest style={s}/><k style={s}/
 fn a_policy_on_a_function_that_never_waits_is_a_warning() {
     let c = no_errors(
         "component m() {
-    <area/>
+    <area><pickup><bread/></pickup></area>
     state n: int = 0;
     exclusive fn quick() { n += 1; }
     queued fn slow() { wait 1s; }
@@ -1388,7 +1388,7 @@ fn a_policy_on_a_function_that_never_waits_is_a_warning() {
 fn code_that_waits_must_say_what_overlapping_calls_do() {
     let c = check_src(
         "component m() {
-    <map title=\"M\"><area><other ref=\"o\"/></area></map>
+    <map title=\"M\"><area><other ref=\"o\"/><pickup><bread/></pickup></area></map>
     state n: int = 0;
     fn slow() { wait 1s; }
     fn calls(k: int) { if k > 1 { o.talk(); } }

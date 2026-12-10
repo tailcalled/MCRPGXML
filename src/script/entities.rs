@@ -22,14 +22,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::events::Receiver;
+use super::events::Fired;
 use super::flow::{Local, Lx};
 use super::flow::{Num, Opnd, Seen};
 use super::names::{self, Holder};
 use super::sources::Source;
-use super::{Compiler, HandlerInfo, Unsup};
+use super::{Compiler, Unsup};
 use crate::datapack::{Function, ResourceId};
-use crate::expand::{HandlerBinding, Instance, Kind, Path, Value};
+use crate::expand::{Instance, Kind, Path, Value};
 use crate::syntax::ast::{Expr, ExprKind, Registry};
 use crate::version::commands as cmd;
 use crate::world::BlockPos;
@@ -47,8 +47,6 @@ pub const BOSSBAR_RADIUS: u32 = 48;
 
 /// Element events the runtime fires for entities.
 pub const ENTITY_EVENTS: [&str; 4] = ["hurt", "death", "tick", "spawn"];
-/// Element events fired by players moving.
-pub const REGION_EVENTS: [&str; 2] = ["enter", "leave"];
 
 /// How `x.alive` is read: a score the runtime keeps (`#<element>.dead`), or a check of the world.
 pub enum Alive {
@@ -465,41 +463,16 @@ impl<'a> Compiler<'a> {
 
     // --- events -------------------------------------------------------------------------------
 
-    /// Registers an element's entity and region events (from `element_events`): the dispatch
-    /// functions that start the handlers. `false` for an event this module doesn't handle.
-    pub fn entity_events(&mut self, n: &'a Instance) -> Vec<HandlerBinding> {
-        // A rider's handlers (the checker says so where it is written as a tag; this catches
-        // a component's root).
-        if self.is_entity(&n.path) && self.vehicle_of(&n.path).is_some() {
-            for b in &n.handlers {
-                self.warn(
-                    b.span,
-                    format!(
-                        "`on:{}` on an entity riding another isn't supported yet",
-                        b.event
-                    ),
-                    Some("bind the event on the entity it rides; this handler never runs".into()),
-                );
-            }
-            return Vec::new();
-        }
-        let mut rest = Vec::new();
-        let mut by_event: BTreeMap<String, Vec<HandlerBinding>> = BTreeMap::new();
-        for b in &n.handlers {
-            if ENTITY_EVENTS.contains(&b.event.as_str())
-                || REGION_EVENTS.contains(&b.event.as_str())
-            {
-                by_event.entry(b.event.clone()).or_default().push(b.clone());
-            } else {
-                rest.push(b.clone());
-            }
-        }
-        for (event, bs) in by_event {
-            let is_entity_event = ENTITY_EVENTS.contains(&event.as_str());
+    /// Registers an element's entity and region events (from `element_events`): what polls
+    /// for them, and the dispatch functions that start their receivers.
+    pub fn entity_events(&mut self, n: &'a Instance, fired: Vec<Fired>) {
+        for f in fired {
+            let event = f.event;
+            let is_entity_event = ENTITY_EVENTS.contains(&event);
             if is_entity_event && !self.is_entity(&n.path) {
-                for b in &bs {
+                for span in &f.bound {
                     self.warn(
-                        b.span,
+                        *span,
                         format!("`on:{event}` is an event of entities; this element isn't one"),
                         Some("this handler never runs (`enter`/`leave` are for rooms, floors and areas)".into()),
                     );
@@ -507,20 +480,20 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             if !is_entity_event && self.tree.own_box(&n.path).is_none() {
-                for b in &bs {
+                for span in &f.bound {
                     self.warn(
-                        b.span,
+                        *span,
                         format!("`on:{event}` on an element that takes no place in the world"),
                         Some("this handler never runs".into()),
                     );
                 }
                 continue;
             }
-            let id = self.dispatch_fn(n, &event, &bs, is_entity_event);
+            let id = self.dispatch_fn(n, &f, is_entity_event);
             self.ents
                 .dispatch
-                .insert((n.path.clone(), event.clone()), id);
-            match event.as_str() {
+                .insert((n.path.clone(), event.to_string()), id);
+            match event {
                 "hurt" | "death" => {
                     self.ents.watched.insert(n.path.clone());
                 }
@@ -528,8 +501,9 @@ impl<'a> Compiler<'a> {
                     let period = match n.attr("tick").map(|a| self.initial.value(&a.value)) {
                         Some(Value::Duration(t)) if t > 0 => u32::try_from(t).unwrap_or(u32::MAX),
                         _ => {
+                            let span = f.bound.first().copied().unwrap_or(n.span);
                             self.warn(
-                                bs[0].span,
+                                span,
                                 "`on:tick` without a `tick={...}` period: it runs every second"
                                     .into(),
                                 Some("write how often, e.g. `tick={2s}`".into()),
@@ -549,18 +523,12 @@ impl<'a> Compiler<'a> {
                 _ => {}
             }
         }
-        rest
     }
 
-    /// `<element>.on.<event>`: starts every handler bound to the event, as the entity (entity
+    /// `<element>.on.<event>`: starts every receiver of the event, as the entity (entity
     /// events) or the player (region events) running it.
-    fn dispatch_fn(
-        &mut self,
-        n: &Instance,
-        event: &str,
-        bs: &[HandlerBinding],
-        entity_event: bool,
-    ) -> ResourceId {
+    fn dispatch_fn(&mut self, n: &Instance, fired: &Fired, entity_event: bool) -> ResourceId {
+        let event = fired.event;
         let elem = names::fn_path(&n.path);
         let id = self.names.id(&format!("{elem}.on.{event}"));
         let mut f = Function::new();
@@ -589,37 +557,15 @@ impl<'a> Compiler<'a> {
         } else {
             (None, Vec::new())
         };
-        let names = self.names.clone();
-        for b in bs {
-            let r = Receiver::Bound {
-                owner: b.owner.clone(),
-                func: b.func.clone(),
-                firing: n.path.clone(),
-                span: b.span,
-            };
-            match self.receiver_call_as(&r, &values, b.span, own.clone()) {
-                Ok((key, args)) => {
-                    f.comment(&format!(
-                        "on:{event}={{{}}}  ({})",
-                        b.func,
-                        self.loc(b.span)
-                    ));
-                    self.start_unit(&names, &mut f, &key, &args, true);
-                    if let Some(u) = self.units.get(&key) {
-                        self.handlers.push(HandlerInfo {
-                            event: event.to_string(),
-                            element: n.path.clone(),
-                            function: u.id.clone(),
-                        });
-                    }
-                }
-                Err(u) => self.warn(
-                    u.span,
-                    format!("{} isn't supported as a handler at runtime yet", u.what),
-                    Some("this handler never runs in the compiled map".into()),
-                ),
-            }
-        }
+        self.start_receivers(
+            &mut f,
+            event,
+            &n.path,
+            &fired.receivers,
+            &values,
+            own,
+            n.span,
+        );
         f.cmd(cmd::return_value(1));
         self.emit_fn(id.clone(), f);
         self.top_level.push(id.clone());

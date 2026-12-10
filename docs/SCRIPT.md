@@ -90,12 +90,38 @@ are left out).
 
 ## Events
 
+Each event has two halves (`script/events.rs`): **detection**, how the runtime notices it,
+which differs per event (below), and **dispatch**, who hears it, which is one walk for every
+event, worked out when compiled (the expanded tree is known).
+
+**The walk** (`Compiler::walk`; user, 2026-12-08, docs/proposals/one-event-dispatcher.md):
+from the element the event fires at, up through the markup of the component that element is
+written in, running each `on:x={f}` on the way, then that component's `on x` members; out of
+the component only with `bubble x;`, from the component's own placement, and so on. Nothing
+stops it before the component's edge. A custom `emit` fires at its component's placement. A
+built-in event fires at the element in the world it happened to (the click box's, the poll's,
+the pickup's), which is also the event of each component instance it is the root of (through a
+reactive `{% if %}` at the root): their members hear it, the bindings on those instances too,
+and it goes on from the outermost one's placement without `bubble`. An item's `use` happens in
+a hand, so it leaves the item component only with `bubble use;`. Each receiver becomes a direct
+start of its function; a handler taking an element first gets the element the event came
+through, in the markup of the handler's component (the unit is compiled per element).
+
+**What is noticed**: an element sends a built-in event when something listens to it
+(`Compiler::fired`): a binding on it (or on a component instance it is the root of), or an `on`
+member the walk reaches, if its kind sends the event. A member listens to every element of its
+markup, but a right-click on a place (an area, a building, a floor, a room) is noticed only
+where it is bound on the place: a click box over a place would catch every click inside it
+(`check::sends_unbound`). Once sent, the bindings around the element hear it too. Only events
+something listens to are noticed: no click box, poll or dispatch function otherwise.
+
 - **`use` and `talk`** (right-clicks). Realize places an `interaction` entity over the
   element, 0.05 bigger than its box so the click lands on it rather than on the block or mob
   (research minecraft-tech.md §15.5), tagged `<ns>.use.<element>`. A hidden advancement
   (`player_interacted_with_entity`, entity with that tag) runs `<element>.click` **as the
-  clicking player**; it revokes the advancement so it fires again, then starts every `use`/
-  `talk` handler bound to the element. A handler doesn't make its entity stand still or
+  clicking player**; it revokes the advancement so it fires again, then starts every receiver
+  of the element's `talk`, then of its `use`. The element is the one in the world: a component
+  instance's root (`<npc on:talk={f}/>` is the villager's box). A handler doesn't make its entity stand still or
   unhurtable (see Entities, "Only what is written"); the box follows an entity with AI, and
   `teleport_to` takes it along.
   An element in a reactive `{% if %}` gets its box with the case: summoned and
@@ -122,21 +148,18 @@ are left out).
   inventories, which is checked after a join too). A `static on join` runs once per join (std's
   quests give the journal this way). [SERVER: the objective and functions load; a real leave
   and rejoin needs a client.]
-- **Custom events** are resolved at compile time, since expansion knows the whole tree. `emit
-  x(v)` from a component instance arrives at the element where the instance was placed, and
-  bubbles up through the markup of the component that placed it (skipping the insides of
-  components hosting it in a slot), running each `on:x={f}` on the way; that component's `on x`
-  members then catch it, and if it says `bubble x;` the event goes on from that component's
-  own placement. Bindings don't stop the bubbling. Each receiver becomes a direct start of its
-  function, with the emitted values computed once beforehand. A handler taking an element
-  gets the element the event came from (the emitting component's placement).
+- **Custom events**: `emit x(v)` from a component instance fires at the element where the
+  instance was placed and takes the walk (skipping the insides of components hosting it in a
+  slot). The emitted values are computed once beforehand. A custom event may have a built-in's
+  name (`emit talk;`): one more sender of `talk`, reaching the same handlers.
 - **Quests**: `on:done={f}` on a quest runs when it completes, `on:progress={f}` when one of its
   steps does, `on:completed={f}` on a step when that step does (std code: `emit`s).
-- **`pickup`**: right-clicking a `<pickup>` picks it up (see Pickups); the event goes to
-  `on:pickup` bindings on it and around it, and on outward like an `emit`.
+- **`pickup`**: right-clicking a `<pickup>` picks it up (see Pickups); that is its `use`, then
+  its `pickup`, each taking the walk from the pickup.
 - **Entity events** `hurt`, `death`, `tick`, `spawn` and **region events** `enter`, `leave`:
-  polled, see Entities. An entity event on an element that isn't an entity, or a region event
-  on one that takes no place, is a warning (the handler never runs).
+  polled, see Entities; `<element>.on.<event>` starts the receivers. A binding of an entity
+  event on an element that isn't an entity, or of a region event on one that takes no place,
+  is a warning (the handler never runs).
 
 **What a handler can take** (user, 2026-11-29; the checker validates it, CHECKER.md
 "Events"): the element the event happened to (a first param it fits), then any prefix of the
@@ -2607,7 +2630,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
       --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/talk \
       --run 'schedule function last_lamplighter:last_lamplighter/map/emberwick/area/group/thicket/group/lost_cat/found 400t' \
       --run 'attribute @e[type=minecraft:vindicator,name="The Foreman",limit=1] minecraft:max_health base set 10' \
-      --call last_lamplighter:last_lamplighter/map/underdelve/area/great_hall/group/area-3/foreman_office/office.enter \
+      --call last_lamplighter:last_lamplighter/map/underdelve/area/great_hall/group/area-3/foreman_office/office/building.enter \
       --run 'execute store result score #barmax last_lamplighter.var run bossbar get last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden/boss max' \
       --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room.enter \
       --run 'damage @e[type=minecraft:skeleton,name="The Murk Warden",limit=1] 100' \

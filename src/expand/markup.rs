@@ -336,6 +336,8 @@ impl<'a> Expander<'a> {
             script_items: Vec::new(),
             read_props: Vec::new(),
             emits: false,
+            ons: Vec::new(),
+            bubbles: Vec::new(),
         })
     }
 
@@ -605,6 +607,8 @@ impl<'a> Expander<'a> {
             script_items: Vec::new(),
             read_props: Vec::new(),
             emits: false,
+            ons: Vec::new(),
+            bubbles: Vec::new(),
         }
     }
 
@@ -1356,6 +1360,12 @@ impl<'a> Expander<'a> {
                 .collect();
         }
         inst.emits = !comp.emits.is_empty();
+        inst.ons = comp
+            .ons
+            .iter()
+            .map(|o| (o.event.clone(), o.is_static))
+            .collect();
+        inst.bubbles = comp.bubbles.iter().map(|(b, _)| b.clone()).collect();
         let Some(decl) = decl else {
             return inst;
         };

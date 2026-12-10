@@ -37,6 +37,8 @@ mod boxes;
 mod calls;
 mod debug;
 #[cfg(test)]
+mod dispatch_tests;
+#[cfg(test)]
 mod door_tests;
 pub mod doors;
 mod entities;

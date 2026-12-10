@@ -15,9 +15,8 @@
 //! so `share` and the event couldn't work; it can also be knocked about, burnt or despawn.
 //! A display with a click box stays where layout put it.
 
-use super::events::Receiver;
 use super::names;
-use super::{Compiler, HandlerInfo, Interaction};
+use super::{Compiler, Interaction};
 use crate::datapack::Function;
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind};
@@ -155,40 +154,10 @@ impl<'a> Compiler<'a> {
                 &cmd::call(&id.to_string()),
             ));
         }
-        // `use` handlers bound to the pickup, then the `pickup` event.
-        let mut receivers: Vec<Receiver> = n
-            .handlers
-            .iter()
-            .filter(|b| b.event == "use")
-            .map(|b| Receiver::Bound {
-                owner: b.owner.clone(),
-                func: b.func.clone(),
-                firing: n.path.clone(),
-                span: b.span,
-            })
-            .collect();
-        receivers.extend(self.receivers(&n.path, "pickup"));
-        for r in &receivers {
-            match self.receiver_call(r, &[], n.span) {
-                Ok((key, args)) => {
-                    if let Some(u) = self.units.get(&key) {
-                        f.comment(&format!("handler: {}", u.what));
-                    }
-                    self.start_unit(&names, &mut f, &key, &args, true);
-                    if let Some(u) = self.units.get(&key) {
-                        self.handlers.push(HandlerInfo {
-                            event: "pickup".into(),
-                            element: n.path.clone(),
-                            function: u.id.clone(),
-                        });
-                    }
-                }
-                Err(u) => self.warn(
-                    u.span,
-                    format!("{} isn't supported as a handler at runtime yet", u.what),
-                    Some("this handler never runs in the compiled map".into()),
-                ),
-            }
+        // Taking it is its `use`, then its `pickup`: each goes out like any event.
+        for event in ["use", "pickup"] {
+            let receivers = self.builtin_receivers(&n.path, event, None);
+            self.start_receivers(&mut f, event, &n.path, &receivers, &[], None, n.span);
         }
         f.cmd(cmd::return_value(1));
         self.emit_fn(click.clone(), f);

@@ -311,7 +311,7 @@ component belfry() {
 // Smoke: expect if score #gallery/map/scripts/area/events.visits gallery.state matches 1
 // Smoke: expect if score #gallery/map/scripts/area/events.by_handler gallery.state matches 0
 // Smoke: expect positioned {pos:heard_column} if block ~ ~2 ~ minecraft:waxed_copper_block unless block ~ ~3 ~ minecraft:waxed_copper_block
-// Smoke: run function gallery:gallery/map/scripts/area/events/exhibit.enter
+// Smoke: run function gallery:gallery/map/scripts/area/events/exhibit/area.enter
 component events() {
     <exhibit title="Who hears a bell" file="scripts.rml" on:enter={visit}
              shows="A bell calls out that it was struck, and how hard. The yard hears both bells, because the belfry passes the call on. One bell is also heard by name."
@@ -366,6 +366,55 @@ component events() {
     fn visit() {
         visits += 1;
         player.tell("You are visitor no. {visits} of this yard: it heard you come in.");
+    }
+}
+
+// ===================== One handler for many levers =====================
+
+// Which lever of the bank was pulled last.
+enum BankLever { none, red, green, blue }
+
+// The lamps and the column of the lever bank, as a component of their own: the bank's `on use`
+// hears every element of the bank's markup, so what only shows things stays out of it.
+component bank_lamps(last: BankLever, pulls: int) {
+    <group>
+        <labelled text="Red was the last"><bulb id="bank_lamp_red" lit={last == BankLever.red}/></labelled>
+        <labelled text="Green was the last"><bulb id="bank_lamp_green" lit={last == BankLever.green}/></labelled>
+        <labelled text="Blue was the last"><bulb id="bank_lamp_blue" lit={last == BankLever.blue}/></labelled>
+        <labelled text="Pulls, up to ten"><column height={pulls}/></labelled>
+    </group>
+}
+
+// Look for: three levers without a handler of their own. Pull one: its lamp lights and the others go
+// out, and the column grows. Pulling it back counts too. The component's one `on use` hears them all
+// and is told which lever it was.
+// Smoke: run setblock {pos:bank_green} minecraft:lever[face=floor,powered=true]
+// Smoke: run function gallery:gallery/map/scripts/area/lever_bank/exhibit/area/labelled-2/group/bank_green.click
+// Smoke: run setblock {pos:bank_blue} minecraft:lever[face=floor,powered=true]
+// Smoke: run function gallery:gallery/map/scripts/area/lever_bank/exhibit/area/labelled-3/group/bank_blue.click
+// Smoke: expect if score #gallery/map/scripts/area/lever_bank.last gallery.state matches 3
+// Smoke: expect if score #gallery/map/scripts/area/lever_bank.pulls gallery.state matches 2
+// Smoke: expect if block {pos:bank_lamp_blue} minecraft:waxed_copper_bulb[lit=true]
+// Smoke: expect if block {pos:bank_lamp_green} minecraft:waxed_copper_bulb[lit=false]
+component lever_bank() {
+    <exhibit title="Which lever was it?" file="scripts.rml"
+             shows="No lever here has a handler of its own. One `on use` of the exhibit hears all three, and is told which one was pulled."
+             todo="Pull any lever: its lamp lights and the others go out. The column counts the pulls.">
+        <labelled text="Red"><lever ref="red" id="bank_red"/></labelled>
+        <labelled text="Green"><lever ref="green" id="bank_green"/></labelled>
+        <labelled text="Blue"><lever ref="blue" id="bank_blue"/></labelled>
+        <bank_lamps last={last} pulls={pulls}/>
+    </exhibit>
+
+    state last: BankLever = "none";
+    state pulls: int = 0;
+
+    // A member hears the levers of this markup; `lever` is the one pulled.
+    on use(lever: ref Prop) {
+        if lever == red { last = BankLever.red; } else if lever == green { last = BankLever.green; } else if lever == blue { last = BankLever.blue; } else { return; }
+        if pulls >= 10 { pulls = 0; }
+        pulls += 1;
+        player.tell("`on use` heard the {last} lever. Pulls so far: {pulls}.");
     }
 }
 

@@ -429,10 +429,22 @@ component cat_spot() {
 ### 11.2 Events and handlers
 - Bind an element's event to a function: `<lever on:use={pull}/>`. The function may take the element first (a param
   it fits), then any prefix of the event's values: `fn hit(boss: ref Entity, by: ref Entity?, amount: real)`.
-- `on name(params) { }` as a member handles an event arriving at this component: custom events from its markup,
-  `pickup`, and the broadcasts `start` and `join`. The other built-in events run only what is bound on their element:
-  `on use { }` as a member, or `bubble use;`, is an error (unless a component
-  sends a custom event of that name with `emit`).
+- `on name(params) { }` as a member is a handler on the component's root. It hears the root's own events (`on talk`
+  in a component rooted in a villager), the events of the elements of its markup, what the components placed there
+  `bubble`, and the broadcasts `start` and `join`. It listens to every element of its markup that sends the event,
+  except a right-click on a place (an area, a building, a floor, a room): that is noticed only where `on:use` or
+  `on:talk` is bound on the place, since a click box over a place would catch every click inside it.
+- Every event goes out the same way, built-in or custom (section 11.7): from the element it happened to, through the
+  markup of the component that element is written in, past each `on:name={f}`, to that component's `on name` members,
+  and out of the component only with `bubble name;`. Nothing stops it before. An element's own event is also the event
+  of each component it is the root of: `<npc on:talk={f}/>` hears the villager at `npc`'s root. An element sends a
+  built-in event when something listens to it (a binding on it, or an `on` member it reaches); then the bindings
+  around it hear it too. An item is used in a hand: its `use` leaves the item component only with `bubble use;`.
+- A handler, bound or a member, may take the element the event comes from first (a param it fits), then any prefix of
+  the event's values: `on use(lever: ref Prop) { if lever == red { ... } }`. The element is the one in the markup of
+  the handler's component that the event comes through.
+- A custom event may have a built-in's name (`emit talk;`): it is one more sender of `talk`, and a handler must fit
+  every sender that reaches it.
 - Events are not declared: a component sends what it `emit`s and what it `bubble`s (`rmlc api` lists them). Binding an
   event the element never sends is an error listing what it does send: the built-in events of its kind (the
   "Sent by" column) and the custom events of its component and of components written inside it. `start` and `join`
@@ -552,9 +564,11 @@ component well_keeper() {
 ### 11.7 `emit` and `bubble`
 - `emit name(values);` sends a custom event from this component. It arrives at the element where the component was
   placed and goes outward through the markup of the component that placed it, running each `on:name={f}` on the way;
-  then that component's `on name` members catch it. It stops there unless that component says `bubble name;`, which
-  passes it on from that component's own placement, and so on. Bindings don't stop it.
-- A handler takes a prefix of the emitted values: `on ending(choice: Ending) { }` or `on ending { }`.
+  then that component's `on name` members hear it. The component's edge stops it, unless that component says
+  `bubble name;`, which passes it on from that component's own placement, and so on. Nothing else stops it: neither
+  bindings nor members. Built-in events go out the same way (section 11.2).
+- A handler takes the element the event comes from (here the emitting component's placement) or not, then a prefix of
+  the emitted values: `on ending(choice: Ending) { }`, `on ending { }` or `on opened(v: ref Prop, n: int) { }`.
 - Children given through `children` or a slot belong to whoever wrote them: their events go to the writer's markup,
   not to the component holding them.
 - `emit` in a `static` member is an error.

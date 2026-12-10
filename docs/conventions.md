@@ -346,6 +346,10 @@ there (usually the map). Pass a value with the event rather than calling up into
 - **Runtime state is `int`, `real`, `bool` or an enum**: a `text` state is dropped; use an enum.
 - **An `id` inside a component** limits it to one placement; use `ref` for things inside reusable components.
 - **Events stop at a component's edge**: an area that doesn't `bubble lit;` keeps its shrine's `lit` from the map.
+  Built-in events too: `on use` as a member hears every lever and door of the component's markup (take the one
+  pulled: `on use(l: ref Prop)`) and each component placed there as a whole (its root), but not what is inside
+  such a component unless it says `bubble use;`.
+  A click on an area, a building, a floor or a room counts only where `on:use` is bound on it.
 - **`side` belongs to roads**: inside a room, a square or a building, use `at` (`at="wall"`, `at="center"`). Written
   where nothing reads it, it is a build error.
 - **An area's `length` must fit its contents**; when the build says how much is missing, raise it or leave it out.

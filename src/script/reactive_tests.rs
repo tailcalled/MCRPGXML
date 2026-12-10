@@ -1717,7 +1717,8 @@ fn touching_reactive_attachments_never_share_a_cell() {
 }
 
 /// Two places that take turns at one spot (the second has a cow), one that is only room inside
-/// the second, in an `{% if %}` of its own. Handlers count who is where.
+/// the second, in an `{% if %}` of its own. Handlers count who is where (the second's bindings
+/// also hear the inner one's events, which go out past them: they count only their own).
 const DOCK: &str = "enum Port { haven, mist, sea }
 component m() {
     <map title=\"T\">
@@ -1745,8 +1746,10 @@ component m() {
     state there: int = 0;
     fn haven_in() { haven_n += 1; }
     fn haven_out() { haven_n -= 1; left += 1; }
-    fn mist_in() { mist_n += 1; }
-    fn mist_out() { mist_n -= 1; left += 1; }
+    // The cell's own `enter` and `leave` pass the mist's bindings on their way out: only the
+    // mist's own count.
+    fn mist_in(p: ref Element) { if p == mist { mist_n += 1; } }
+    fn mist_out(p: ref Element) { if p == mist { mist_n -= 1; left += 1; } }
     fn cell_in() { cell_n += 1; }
     fn cell_out() { cell_n -= 1; }
     fn sail() { port = if port == Port.haven { Port.mist } else if port == Port.mist { Port.sea } else { Port.haven }; }
