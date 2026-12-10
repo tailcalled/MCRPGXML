@@ -292,6 +292,34 @@ pub fn fill_at(from: [&str; 3], to: [&str; 3], block: &str) -> String {
 /// [WIKI Game_rule; docs/research/rpg-runtime.md].
 pub const FILL_LIMIT: i64 = 32768;
 
+/// Sets the biome of every block in a box (corners inclusive) that is now a biome of the tag
+/// `filter` (`#ns:path`) to `biome` [JAR 26.4 `FillBiomeCommand`: `fillbiome <from> <to> <biome>
+/// replace <filter>`; SERVER: experiments/fog, G.5]. Every chunk of the box must be loaded; the
+/// box's volume counts against `max_block_modifications` ([`FILLBIOME_LIMIT`]), whatever it
+/// replaces. Clients get the changed chunks' biomes at once.
+pub fn fillbiome(
+    lo: crate::world::BlockPos,
+    hi: crate::world::BlockPos,
+    biome: &str,
+    filter: &str,
+) -> String {
+    format!(
+        "fillbiome {} {} {} {} {} {} {biome} replace {filter}",
+        lo.x, lo.y, lo.z, hi.x, hi.y, hi.z
+    )
+}
+
+/// The most blocks one `fillbiome` covers: the same game rule as `fill`
+/// (`max_block_modifications`) [JAR 26.4 `FillBiomeCommand`; experiments/fog raised it for a
+/// whole zone at once].
+pub const FILLBIOME_LIMIT: i64 = FILL_LIMIT;
+
+/// The `execute` condition "the biome at `at` is `biome`" (an id or a `#tag`), in the overworld
+/// [WIKI `execute if biome`; SERVER: experiments/fog, G.5].
+pub fn if_biome(at: crate::world::BlockPos, biome: &str) -> String {
+    format!("{IN_OVERWORLD} if biome {} {} {} {biome}", at.x, at.y, at.z)
+}
+
 /// `data modify storage <s> <path> set value <snbt>`.
 pub fn storage_set(storage: &str, path: &str, snbt: &str) -> String {
     format!("data modify storage {storage} {path} set value {snbt}")

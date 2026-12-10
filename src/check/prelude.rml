@@ -181,8 +181,12 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
 // as std's `<village>`). `underground`: the road runs through a tunnel inside a mountain, and
 // what stands along it gets carved space; `walls`: an enclosure round it.
 // `length`: how many blocks of road it takes (without it, as many as what is in it needs).
+// `fog` and `dark`: how thick its fog is and how dark its sky, each 0.0 (clear) to 1.0 (the
+// heaviest), rounded to 8 steps; a value may follow the state (`fog={murk / 10.0}`). The fog
+// covers the areas inside it too, unless one sets its own `fog` or `dark`.
 native component area(layout: AreaLayout = AreaLayout.route, length: int? = none,
                       walls: Enclosure = Enclosure.open, underground: bool = false,
+                      fog: real = 0.0, dark: real = 0.0,
                       children: [Region | Building | Prop | Entity | Turn] = []) -> Area;
 // The route turns here: everything after it heads the new way.
 // `dir` and `angle`, or a signed `angle` alone (degrees, negative: left; any angle: the road

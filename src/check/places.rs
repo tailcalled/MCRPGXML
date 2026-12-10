@@ -72,6 +72,9 @@ pub enum Reapply {
     Lock,
     /// A block's own state (`powered`, `open`: `setblock ... strict`).
     BlockState,
+    /// An area's `fog` and `dark`: its biomes repainted (`fillbiome`), any number followed
+    /// (rounded to steps).
+    Fog,
 }
 
 /// When a decided value is decided.
@@ -201,6 +204,7 @@ pub fn native(name: &str, slot: bool) -> &'static str {
         "spawner" => "spawner",
         "trade" => "trade",
         "building" => "building",
+        "area" => "area",
         "lore" => "lore",
         "page" => "page",
         _ => "other",
@@ -300,6 +304,9 @@ impl Ctx {
             Elem::Native("building") => {
                 fields::attr_sink(Owner::Building, attr).unwrap_or(Sink::Fixed(Fixed::Native))
             }
+            Elem::Native("area") => {
+                fields::attr_sink(Owner::Area, attr).unwrap_or(Sink::Fixed(Fixed::Native))
+            }
             Elem::Native(_) => Sink::Fixed(Fixed::Native),
             Elem::Other => return None,
         })
@@ -335,6 +342,13 @@ impl Sink {
                 Reapply::EntityName | Reapply::Equipment | Reapply::Sign | Reapply::Container
             )
         )
+    }
+
+    /// Whether any runtime number is followed here as it is, whatever its kind (an area's fog,
+    /// rounded to steps when it is applied): no choice between values known when compiled is
+    /// needed.
+    pub fn follows_any_number(self) -> bool {
+        matches!(self, Sink::Reapply(Reapply::Fog))
     }
 
     /// How the docs table (docs/SCRIPT.md) names it.
@@ -500,6 +514,10 @@ pub fn table() -> Vec<Row> {
         row(
             "a lever's `powered`; a door's, trapdoor's or fence gate's `open`",
             w.attr(Block, "open").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "an area's `fog` and `dark` (any number: rounded to steps)",
+            w.attr(Native("area"), "fog").unwrap_or(Sink::Whole),
         ),
         row(
             "a block's other settings (`loot`)",

@@ -56,6 +56,8 @@ pub enum Part {
     Box,
     /// Locked doorways.
     Door,
+    /// Fog that follows the state (its pieces whose chunks weren't loaded).
+    Fog,
 }
 
 /// Not loaded yet: marks `pending` and arms the retry; under `cond` (an `execute`

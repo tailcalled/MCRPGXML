@@ -22,6 +22,7 @@ pub mod datapack;
 pub mod demo;
 pub mod expand;
 pub mod files;
+pub mod fog;
 pub mod items;
 pub mod late;
 pub mod layout;

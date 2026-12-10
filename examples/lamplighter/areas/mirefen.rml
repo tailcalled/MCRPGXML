@@ -17,10 +17,13 @@ component mirefen() {
     // The whole area is a marsh: water a block deep, hummocks and dead wood sticking out, and the
     // boardwalk the one dry way through. Who steps off it wades, slowly, where the shades and the
     // drowned are. Drowned woods wall it in (`edge="forest"`): mountains can't rise out of a flat marsh.
+    // The Murk itself lies over the fen with the gloom: a thick fog (gone 36 blocks off) under a dark
+    // sky, lifting with it when the shrine is lit.
     <marsh>
     <area biome="swamp" roughness={0.1} trees="willow" style={fen_stilts} edge="forest"
           length={140~180} road={<rotten_boardwalk/>}
-          gloom={if cleansed { 0.0 } else { 1.0 }}>
+          gloom={if cleansed { 0.0 } else { 1.0 }}
+          fog={if cleansed { 0.0 } else { 0.75 }} dark={if cleansed { 0.0 } else { 0.5 }}>
 
         // Wisps drift off the boardwalk; following them leads through the shades' water to an islet
         // with a reward.

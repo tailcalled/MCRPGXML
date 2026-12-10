@@ -6,6 +6,7 @@
 //! which version it was checked on; facts checked on 26.3 were rechecked for 26.4 where 26.4 changed).
 //!
 //! - this file: version numbers, folder and file names, pack.mcmeta, game rule names;
+//! - [`biomes`]: fog biomes (an area's `fog` and `dark`), copies of a vanilla biome's settings;
 //! - [`block_states`]: every block's state properties, and how a quarter turn changes them;
 //! - [`chunk`]: how the version-neutral world model becomes chunk / entity-chunk NBT;
 //! - [`commands`]: the command, text-component and advancement syntax the script compiler emits;
@@ -27,6 +28,7 @@ macro_rules! version_data {
     };
 }
 
+pub mod biomes;
 pub mod block_states;
 pub mod chunk;
 pub mod climate;

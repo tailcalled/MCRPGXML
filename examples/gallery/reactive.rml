@@ -510,6 +510,40 @@ component watching() {
     }
 }
 
+// ===================== Fog =====================
+
+// Look for: flip the lever and the fog rolls in over this path, a step a second, from a haze to a wall
+// of grey under a darkening sky; the column of wool counts the steps. Flip it back and it thins again.
+// The fog is the land's own (its biome), so the smoke test checks the biome at the path.
+// Smoke: run setblock {pos:fog_lever} minecraft:lever[face=floor,powered=true]
+// Smoke: run function gallery:gallery/map/living_places/area/fog_bank/exhibit/area/labelled/group/fog_lever.click
+// Smoke: expect if score #gallery/map/living_places/area/fog_bank.murk gallery.state matches 8
+// Smoke: expect positioned {pos:fog_column} if block ~ ~8 ~ minecraft:white_wool
+// Smoke: expect if biome {fog:fog_bank/exhibit/area:8:4}
+// Smoke: expect if score #gallery/map/living_places/area/fog_bank/exhibit/area.fog.pending gallery.state matches 0
+component fog_bank() {
+    <exhibit title="Fog rolls in" file="reactive.rml" length={40} fog={murk / 8.0} dark={murk / 16.0}
+             shows="An area's fog and the darkness of its sky follow a number like anything else. Here a lever raises it a step a second."
+             todo="Flip the lever and watch the path ahead fill. Flip it back.">
+        <labelled text="Let the fog in"><lever ref="valve" id="fog_lever"/></labelled>
+        <labelled text="How thick it is"><column id="fog_column" height={murk} most={8} of="white_wool"/></labelled>
+    </exhibit>
+
+    state murk: int = 0;
+
+    // Up a step a second while the lever is on, down while it is off; flipped again, it starts over.
+    restarting when valve.powered changes {
+        while valve.powered && murk < 8 {
+            murk += 1;
+            wait 1s;
+        }
+        while !valve.powered && murk > 0 {
+            murk -= 1;
+            wait 1s;
+        }
+    }
+}
+
 // ===================== Blocks written by scripts =====================
 
 // A drawbridge its own handlers lower and raise.

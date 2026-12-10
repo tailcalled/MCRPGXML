@@ -154,6 +154,10 @@ pub struct Datapack {
     structures: BTreeMap<ResourceId, Compound>,
     /// Loot table JSON files.
     loot_tables: BTreeMap<ResourceId, String>,
+    /// Biome JSON files (registry content: fog, `crate::fog`).
+    biomes: BTreeMap<ResourceId, String>,
+    /// Biome tags: their values (ids, as written).
+    biome_tags: BTreeMap<ResourceId, Vec<String>>,
 }
 
 impl Datapack {
@@ -166,7 +170,29 @@ impl Datapack {
             advancements: BTreeMap::new(),
             structures: BTreeMap::new(),
             loot_tables: BTreeMap::new(),
+            biomes: BTreeMap::new(),
+            biome_tags: BTreeMap::new(),
         }
+    }
+
+    /// Add (or replace) a biome, as its JSON text.
+    pub fn add_biome(&mut self, id: ResourceId, json: String) {
+        self.biomes.insert(id, json);
+    }
+
+    /// Add (or replace) a biome tag with its values.
+    pub fn add_biome_tag(&mut self, id: ResourceId, values: Vec<String>) {
+        self.biome_tags.insert(id, values);
+    }
+
+    /// The biomes, by id.
+    pub fn biomes(&self) -> impl Iterator<Item = (&ResourceId, &String)> {
+        self.biomes.iter()
+    }
+
+    /// The biome tags, by id.
+    pub fn biome_tags(&self) -> impl Iterator<Item = (&ResourceId, &Vec<String>)> {
+        self.biome_tags.iter()
     }
 
     /// The id the game lists this pack under (`file/<dir_name>`).
@@ -278,6 +304,15 @@ impl Datapack {
         }
         for (id, json) in &self.loot_tables {
             files.insert(&id.file(version::LOOT_TABLE_DIR, "json"), json.clone());
+        }
+        for (id, json) in &self.biomes {
+            files.insert(&id.file(version::biomes::BIOME_DIR, "json"), json.clone());
+        }
+        for (id, values) in &self.biome_tags {
+            files.insert(
+                &id.file(version::biomes::BIOME_TAG_DIR, "json"),
+                version::biomes::tag_json(values),
+            );
         }
         for (id, template) in &self.structures {
             let bytes = nbt::encode("", template).map_err(|e| DatapackError::Structure {

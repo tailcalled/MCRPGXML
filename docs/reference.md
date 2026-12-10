@@ -254,6 +254,11 @@ There are no coordinates. Where an element sits in the tree is where it stands i
 - `edge` (property) sets the scenery beyond the playable strip; invisible barriers are added where the land alone
   doesn't keep players in. `<area underground>` runs its road through a tunnel in a mountain, carving space for what
   stands along it. `<area walls="palisade">` encloses it.
+- `<area fog={0.6} dark={0.3}>`: fog over the area and a dark sky, each 0.0 (clear) to 1.0 (the heaviest), rounded to
+  8 steps; the edge blends over about 20 blocks. Plain params (not inherited); the areas inside it share its fog unless
+  they set their own. A value may follow the state (`fog={murk / 8.0}`): the area is repainted, a few chunks a tick,
+  when its step changes. A map with fog defines biomes, so singleplayer warns about experimental settings when it opens
+  the world (a server doesn't); `rmlc build` notes it.
 
 ### 8.2 Layout words
 `layout` is a param like any other: `<group>` takes a `Layout` (`contents` if left out), `<area>` an `AreaLayout`
