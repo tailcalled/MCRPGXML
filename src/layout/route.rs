@@ -1501,7 +1501,7 @@ fn geometry(
         .zip(&xs)
         .filter(|((side, _), _)| under && *side == Side::Center)
         .map(|((_, item), &x)| {
-            let z = road[(x + item.size.w / 2).clamp(0, len - 1) as usize] - item.size.d / 2;
+            let z = road[(x + item.size.w / 2).clamp(0, len - 1) as usize] - on_road_row(item);
             (x, x + item.size.w - 1, z, z + item.size.d - 1)
         })
         .collect();
@@ -1510,11 +1510,15 @@ fn geometry(
         .zip(&xs)
         .map(|((side, item), &x)| {
             let (w, d) = (item.size.w, item.size.d);
-            // Clear of both the lane line and the road itself.
-            let (bl, bh) = span(&base, x, w);
-            let (rl, rh) = span(&road, x, w);
-            // A sea stack stands apart, across a gap its bridge spans.
+            // A sea stack stands apart, across a gap its bridge spans: all round its side
+            // facing the road, so the road is measured that far past its ends too (where the
+            // road slants, it came within a few blocks of the stack's corner just past them,
+            // and the stack stood joined to the road by its own foot).
             let gap = stack_gap(m, item);
+            let reach = if gap > 0 { gap + bed } else { 0 };
+            // Clear of both the lane line and the road itself.
+            let (bl, bh) = span(&base, x - reach, w + 2 * reach);
+            let (rl, rh) = span(&road, x - reach, w + 2 * reach);
             let beside = on_road.iter().filter(|&&(a, b, _, _)| a < x + w && b >= x);
             shift
                 + match side {
@@ -1525,7 +1529,7 @@ fn geometry(
                         .map(|&(_, _, _, z1)| z1 + ALONG_GAP + 1)
                         .fold(bh.max(rh) + bed + 2 + gap, i32::max),
                     Side::Center | Side::Across => {
-                        road[(x + w / 2).clamp(0, len - 1) as usize] - d / 2
+                        road[(x + w / 2).clamp(0, len - 1) as usize] - on_road_row(item)
                     }
                 }
         })
@@ -1563,7 +1567,16 @@ fn bend(
         .rng
         .fork_path(inst.path.segments())
         .fork(&format!("bend{key}"));
-    let winding = m.road_design(inst).winding;
+    // A `<group layout="route">` stands on its parent's road, which runs straight under it:
+    // its own road is that road, so it runs straight too (it bent on its own, and what stood
+    // on it, the lamplighter's hall, stood off the road's middle by up to a few blocks, past
+    // its doorways' frame).
+    let group = matches!(&inst.kind, crate::expand::Kind::Native(n) if n == "group");
+    let winding = if group {
+        0.0
+    } else {
+        m.road_design(inst).winding
+    };
     let amp = (f64::from(len) / 8.0).min(SWING) * r.range_f64(0.6, 1.0) * winding;
     let spacing = r.range_f64(28.0, 46.0);
     let trend = r.range_f64(-0.12, 0.12) * winding;
@@ -1860,6 +1873,20 @@ pub(super) fn item_reach(item: &Item<'_>) -> Vec<Reach> {
         [k] => item_reach(&k.item),
         _ => Vec::new(),
     }
+}
+
+/// The row of an item standing on the road that the road runs along: its own road's at its
+/// middle, if it has one running along it (a `<group layout="route">`: what stands on that
+/// road is on the parent's), else its middle row.
+fn on_road_row(item: &Item<'_>) -> i32 {
+    let mid = item.size.w / 2;
+    let mut rows: Vec<i32> = item_road(item)
+        .into_iter()
+        .filter(|&(x, z)| x == mid && (0..item.size.d).contains(&z))
+        .map(|(_, z)| z)
+        .collect();
+    rows.sort_unstable();
+    rows.get(rows.len() / 2).copied().unwrap_or(item.size.d / 2)
 }
 
 /// The road of an item, looking through wrappers (a component around an area).

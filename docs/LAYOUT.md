@@ -120,7 +120,12 @@ implements (a checker error lists them). Its children are:
   north, `right` south, `center` and `across` on the road), and unsided children that are
   containers (sites, placeholders, nested areas), alternating left and right. Each starts no
   earlier than the one before it; consecutive things on one side keep 2 blocks apart, and
-  `center`/`across` take the whole width. Things `at="road_entry"` go first and things
+  `center`/`across` take the whole width. The road runs straight under what stands on it,
+  through its middle row, or along its own road if it has one: a `<group layout="route">` on the
+  road runs its road straight, as the parent's road under it (2026-12-10: its road bent on its
+  own, and the Lamplighter's hall stood up to a few blocks off the road, past its doorways'
+  frame; test `layout::tests::what_stands_on_a_route_group_stands_on_the_road`). A sea stack
+  keeps its gap from the road past its ends too (docs/TERRAIN.md, "Sea stacks"). Things `at="road_entry"` go first and things
   `at="road_exit"` last, moved to the very end of the area (2 blocks from its east edge, even
   with a fixed `length`); both stand across the road (`side="across"`) unless they say `side`;
 - **anchored**: loose props (blocks, `build` props, entities) with `at="center"` (beside the road

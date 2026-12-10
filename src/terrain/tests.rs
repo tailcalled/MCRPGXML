@@ -544,6 +544,14 @@ component tmap() {{
                     "{edge}: what stands at ({x}, {z}) is in the flats"
                 );
             }
+            // Right beside the road the water comes up to it all along: no sandbar there (one
+            // ran 15 blocks along the Lamplighter's causeway at some seeds).
+            if inner.contains(&k) && (3..=4).contains(&off.abs()) {
+                assert!(
+                    s.water.v[i] != NO_WATER,
+                    "{edge}: ({x}, {z}) is dry, {off} from the road over the shallows"
+                );
+            }
             // Inside their stretch, from the road's shoulder out to the near terrain's edge.
             let e = s.strip.v[i] - s.band_start.v[i];
             if inner.contains(&k) && off.abs() > 4 && e < -6.0 {

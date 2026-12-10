@@ -1396,7 +1396,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 return;
             }
             // (Where the sea beside them is deeper already, its own floor.)
-            let bed = flats_bed(lf, x, z).round() as i32;
+            let bed = flats_bed(lf, &flats_frame, i, x, z).round() as i32;
             flats_at.v[i] |= hi.v[i] >= bed;
             hi.v[i] = hi.v[i].min(bed);
             plan.v[i] = plan.v[i].max(SEA_LEVEL);
@@ -3079,7 +3079,7 @@ fn flats(
             return;
         }
         let f = 1.0 - smoothstep(0.0, 8.0, out);
-        let bed = flats_bed(lf, x, z);
+        let bed = flats_bed(lf, at, i, x, z);
         // Round the road they are a shelf over the deeper sea; further out they only cut land
         // down to them, never raise a sea floor that is deeper already (a straight-edged
         // bank under the water).
@@ -3156,12 +3156,22 @@ fn flats_out(lf: &Landform, at: &FlatsAt<'_>, i: usize, x: i32, z: i32) -> f32 {
 }
 
 /// The bed of the flats at a column: `depth` under the sea's surface, with sandbars (a few
-/// breaking the surface).
-fn flats_bed(lf: &Landform, x: i32, z: i32) -> f32 {
+/// breaking the surface), but not beside what the shallows carry on the road (their stretch of
+/// it): there the water comes right to the causeway's stones (a sandbar's noise ran along the
+/// Lamplighter's causeway for 15 blocks at some seeds, a strip of dry sand beside it).
+fn flats_bed(lf: &Landform, at: &FlatsAt<'_>, i: usize, x: i32, z: i32) -> f32 {
     let floor = (SEA_LEVEL - lf.depth.max(1)) as f32;
     let bar = 2.6 * (noise::fbm(lf.key, x as f32, z as f32, 9.0, 2) - 0.2);
-    floor + bar.max(-0.5)
+    let k = at.rf.along.v[i];
+    let past = (lf.along.0 as f32 - k).max(k - lf.along.1 as f32);
+    let beside = ROAD_HALF + FLATS_OPEN.0..ROAD_HALF + FLATS_OPEN.1;
+    let rise = smoothstep(beside.start, beside.end, at.dr.v[i]).max(smoothstep(0.0, 4.0, past));
+    floor + bar.max(-0.5).min(bar.max(0.0) * rise)
 }
+
+/// Beside the shallows' stretch of road, sandbars rise only this far from the road's bed
+/// (blocks): none within the first, all of them past the second.
+const FLATS_OPEN: (f32, f32) = (3.0, 8.0);
 
 /// A river's course: its centre `a` (along the road's axis) for each `b` (across it) from
 /// `za` to `zb`, crossing the road at `rz`. The road's direction where it crosses, snapped to

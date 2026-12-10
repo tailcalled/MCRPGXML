@@ -481,8 +481,13 @@ and painting carves it out of the rock.
   meet the rock, a site whose inherited `cave` is `worked` gets dressed walls (`palette.wall`)
   and vault (`palette.stone`), others hewn rock a block larger with a lumpy ceiling; each
   **side area** gets a 3-wide passage along its path and a straight passage (along the grid
-  direction nearest the way to the road) from where the path comes nearest the route to what
-  it leads off, and whatever stands within 10 blocks of a road inside gets the rock between it
+  direction nearest the way there) from where the path comes nearest what it leads off: the
+  road, or the site beside it on the road (the hall's side chambers lead off the hall:
+  `features::SideRoad::leads_off`); where the path starts beyond that site's end, the passage
+  goes along the road into its span first and then across, round one corner (`cave::passage_legs`;
+  2026-12-10: a chamber longer than the hall had its passage run straight to the road past the
+  hall's far doorway, round the shut grate, at seed 1 and others; test
+  `cave::tests::a_side_passage_joins_what_it_leads_off_round_its_corner`), and whatever stands within 10 blocks of a road inside gets the rock between it
   and the road carved straight across (a forecourt), so a side chamber's door opens onto its
   passage (play-test: the chambers stood sealed in rock).
 - **The mountain** (`cave::mountain`, terrain v9; docs/proposals/tunnel-mouths.md, "Revision
@@ -824,7 +829,11 @@ forest and cliff edges, an all-forest map (no barriers), and the lamplighter map
 ## Sea stacks
 
 A `pillar` beside the road stands out from its lane across water as wide as its height less 2,
-at least 8 (`shape::stack_gap`, reserved by the route layout; v8: always 8). Its plan is a
+at least 8 (`shape::stack_gap`, reserved by the route layout; v8: always 8), measured against
+the road that far past its ends too, so the strait is as wide where the road slants past its
+corners (2026-12-10: the Lamplighter's road came within 4 blocks of the stack's corner at seeds
+2 and 15, and the stack's own foot joined it to the road; test
+`layout::tests::a_sea_stack_stands_its_gap_from_the_road_all_round`). Its plan is a
 blob between a circle and a square, broken by noise at two scales into
 bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a
 steep slope) and stick at ledges every 3 to 6 blocks, flaring into a talus at the foot. Along
@@ -917,12 +926,15 @@ grow on it, trees don't. Today the two are always equal and there is none.
   stack's lip is the one overhang. Underground carving is one span of air per column, so no
   passage runs over another; everything inside a mountain is at about one level (a room's
   floor is level where the road may climb a little near a mouth).
-- Underground: side passages are straight where they join what they lead off; a side area's
+- Underground: side passages are straight where they join what they lead off (round one
+  corner where a side path starts beyond the end of the site it leads off); a side area's
   road is as long as its own area (it reserves room on both sides); the road's slope inside
   is chosen by the terrain (no way to ask for a climb); an exit portal needs `at="road_exit"`
   (else the mountain ends two blocks before the area's end in a plain opening).
 - **Shallows** are a block deep (sand, mud and clay showing through; sandbars breaking the
-  surface; seagrass); they go on the road and hold the road a block above the sea along what they carry.
+  surface, but beside their stretch of road only from 3 to 8 blocks past the road's bed on, so
+  the water comes right up to the causeway's stones along its whole length: `shape::flats_bed`, 2026-12-10; a sandbar's noise
+  ran 15 blocks along the Lamplighter's causeway at seeds 6, 10 and 16; seagrass); they go on the road and hold the road a block above the sea along what they carry.
   Their `size` across the road only reserves room: the water goes to the near terrain's edge.
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.

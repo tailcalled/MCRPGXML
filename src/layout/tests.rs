@@ -483,3 +483,64 @@ fn a_component_rooted_in_a_contents_group_spills_into_its_parent() {
     }
     assert!(a.max.x < b.min.x, "one after the other along the road");
 }
+
+#[test]
+fn a_sea_stack_stands_its_gap_from_the_road_all_round() {
+    // The strait between a sea stack and the road is its bridge's span wide on every side
+    // facing the road, also where the road slants past its corners (the Lamplighter at seeds
+    // 2 and 15: the road came within a few blocks of the stack just past its end, and the
+    // stack's foot joined it to the road).
+    let src = "component m() { <map title=\"t\" edge=\"sea\"> <shore sea=\"right\"> \
+        <area length={90}> <sea_stack height={10} side=\"right\" size={14x14}/> </area> \
+        </shore> </map> }";
+    let gap = crate::terrain::shape::stack_gap(10);
+    for seed in 0..12 {
+        let l = lay(src, seed);
+        assert!(l.errors().is_empty(), "{:?}", l.errors());
+        let st = l.spot("area/sea_stack");
+        for p in &l.road {
+            let dx = (st.min.x - p.x).max(p.x - st.max.x).max(0);
+            let dz = (st.min.z - p.z).max(p.z - st.max.z).max(0);
+            assert!(
+                dx.max(dz) > gap,
+                "seed {seed}: the road at ({}, {}) is {} from the stack ({:?} .. {:?}), its gap {gap}",
+                p.x,
+                p.z,
+                dx.max(dz),
+                st.min,
+                st.max
+            );
+        }
+    }
+}
+
+#[test]
+fn what_stands_on_a_route_group_stands_on_the_road() {
+    // A `<group layout="route">` on the road (the lamplighter's hall: its floor on the road,
+    // side areas beside it) runs its own road straight along its parent's: the floor's middle
+    // row is the road's, however deep the side areas on either side are (its own road bent,
+    // and the floor stood up to a few blocks off the road, past its doorways' frame).
+    let src = "component floor() -> Prop { fn build(box: Box) { \
+        for x in 0..13 { for z in 0..15 { box.set(x, -1, z, \"stone\"); } } } }\n\
+        component shed(w: int = 6, d: int = 4) -> Prop { fn build(box: Box) { \
+        for x in 0..w { for z in 0..d { box.set(x, 0, z, \"oak_planks\"); } } } }\n\
+        component m() { <map title=\"t\"> <area underground length={70}> \
+        <group layout=\"route\"> <floor/> \
+        <area side=\"left\"><shed w={11} d={9}/></area> \
+        <area side=\"left\"><shed w={9} d={7}/></area> \
+        <area side=\"right\"><shed w={5} d={3}/></area> \
+        </group> </area> </map> }";
+    for seed in 0..8 {
+        let l = lay(src, seed);
+        assert!(l.errors().is_empty(), "{:?}", l.errors());
+        let f = l.spot("group/floor");
+        let mid = (f.min.z + f.max.z) / 2;
+        for x in f.min.x..=f.max.x {
+            let on: Vec<i32> = l.road.iter().filter(|p| p.x == x).map(|p| p.z).collect();
+            assert!(
+                on.iter().all(|&z| z == mid),
+                "seed {seed}: the road at x {x} runs at z {on:?}, the floor's middle is {mid}"
+            );
+        }
+    }
+}
