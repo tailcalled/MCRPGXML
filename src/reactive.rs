@@ -273,21 +273,7 @@ impl Initial {
             // Another component's `pub state` (`#biscuit.started`): its initial value.
             Read::Field { of, field } => {
                 let field_name = field.as_str();
-                let mut p = self.index.target(of)?;
-                // A component that is one block has the block's state (`wheel.open`), unless it has
-                // a state of that name.
-                if crate::check::fields::is_block_field(&format!("Prop.{field_name}"))
-                    && !self.states.contains_key(&(p.to_string(), field.clone()))
-                {
-                    let mut blocks = self
-                        .fielded
-                        .range(p.clone()..)
-                        .take_while(|(q, _)| q.0.starts_with(&p.0))
-                        .filter(|(_, o)| **o == Owner::Block);
-                    if let (Some((q, _)), None) = (blocks.next(), blocks.next()) {
-                        p = q.clone();
-                    }
-                }
+                let p = self.index.target(of)?;
                 // A field of a native element: what the field table says it starts as (an
                 // entity is alive, with the health it is written with).
                 if let Some(owner) = self.fielded.get(&p) {

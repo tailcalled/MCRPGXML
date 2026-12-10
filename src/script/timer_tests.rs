@@ -101,7 +101,7 @@ fn lamplighter_timers_each_start_on_their_own_tick_and_spread_the_work() {
         "sys/spawners",
         "sys/ent/watch",
         "sys/ent/init",
-        "sys/ent/tick15",
+        "sys/ent/tick5",
         "sys/ent/tick200",
         "sys/reactive/retry",
     ] {
@@ -149,7 +149,9 @@ fn lamplighter_timers_each_start_on_their_own_tick_and_spread_the_work() {
         "lamplighter, 200 ticks: peak {peak} commands on one tick, {total} in all ({:.1} a tick)",
         total as f64 / 200.0
     );
-    assert!(peak < 200, "peak {peak}: {costs:?}");
+    // The budget is 400 (user, 2026-12-10): the shades' particles every 5 ticks need room, and
+    // a server manages far more commands a tick than this.
+    assert!(peak < 400, "peak {peak}: {costs:?}");
     // Most ticks are close to the average.
     let mut sorted = costs.clone();
     sorted.sort_unstable();

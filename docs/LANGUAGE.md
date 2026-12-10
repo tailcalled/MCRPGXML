@@ -681,7 +681,9 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
     pressed for a moment; the bell swings and sounds. It is the block itself that is used, so a bell is
     struck only on a side it swings to, and not from above. The same goes for `on:use` on a component that is
     nothing but such a block. Anything else is used through a box over it, as before.
-  - A component rooted in such a block has its state (`<sluice_handle ref="h"/>`, `h.powered`).
+  - Only the block itself has its state (`powered`, `open`, `locked`; user, 2026-12-10): through a component it is
+    an error, even when the component's root is that block. A component exposes it with a state the block follows
+    (`component coffer(locked: bool) { <chest locked={is_locked}/> pub state is_locked: bool = locked; }`).
   - There is no redstone: a lever moves what follows it, by name. (Vanilla still powers the blocks right
     beside a lever somebody flips: keep iron doors and lamps a block away, or let them follow it too.)
 - **Reactive attributes**: if an attribute expression reads runtime state
@@ -1570,3 +1572,8 @@ as biomes of the map's datapack (registry content: singleplayer warns about expe
 map without fog has none. No resource pack.
 - Decided here: 8 steps each; `dark` sets the sky and its fog, never the fog's distances; the areas inside a foggy area share
   its fog unless they set their own; a constant outside 0..1 is an error, a value that follows the state is clamped.
+
+2026-12-10, **block fields only on the block itself** (user; **applied**): `locked`, `open` and `powered` in code work
+only on a `ref` or `#id` naming the vanilla block itself. Through a component they are an error, even when its root is
+that block (explicit opt-in, as with `bubble` and `..rest`, with no new syntax; refs stay private): a component exposes
+one with a state of its own the block follows.

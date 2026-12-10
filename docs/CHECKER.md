@@ -318,8 +318,11 @@ where this file and the design disagree, the design wins and this file lists the
   that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
 - **A block's own state** (`powered`, `open`; `src/check/block_state.rs`): an attribute of every vanilla block's signature and a
   member of `Prop`, but an error on a block that hasn't got it, by the version layer's table ("`<chest>` has no `open`:
-  doors, trapdoors and fence gates have it"), also through a `ref` to a known element or to a component rooted in a block. For
-  a `ref Prop` param the script compiler says so, per element (a warning; the statement is left out). Assigning one (`valve.powered = false;`) is a side effect like an assignment to state: a function
+  doors, trapdoors and fence gates have it"), also through a `ref` to a known element. In code these fields (and
+  `locked`) are the block's own (user, 2026-12-10): through a component, even one rooted in the block, or an element
+  holding one, they are an error ("`.powered` through component `knob`: ..."), with the state pattern as a note. For
+  a `ref Prop` param the script compiler says so, per element (a wrong block: a warning, the statement is left out; a
+  component or a non-block: an error). Assigning one (`valve.powered = false;`) is a side effect like an assignment to state: a function
   doing it isn't pure, and it ends checks. 
 - **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
   default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);

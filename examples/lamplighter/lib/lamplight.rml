@@ -254,7 +254,7 @@ component shade_body(
 ) {
     <husk name="Murk Shade" max_health={16} speed={1.1} silent
           effects={[effect("invisibility", hidden: true)]}
-          tick={15t} on:spawn={puff} on:death={dissolve} on:tick={drift}>
+          tick={5t} on:spawn={puff} on:death={dissolve} on:tick={drift}>
         <text_display text={if seen { <text><aqua>{true_name}</aqua></text> } else { <text><gray>"Murk Shade"</gray></text> }}
                       background={false}/>
         <drop share="each" chance={0.3}><glowcap/></drop>
@@ -263,7 +263,7 @@ component shade_body(
     // Whether a player near this shade holds the Fen-Glass Lens: its true name shows.
     state seen: bool = false;
 
-    // Every 15 ticks: the murk round the body and the soul flame at its chest. The density is in
+    // Every 5 ticks: the murk round the body and the soul flame at its chest. The density is in
     // the counts: one `particles` call costs the server the same with 20 as with 3, and calling
     // more often costs more (docs/SCRIPT.md, "Text displays"). Squid ink is black and hangs about
     // a second; large smoke rises off it and lingers longer, so the cloud never quite thins out.

@@ -235,6 +235,61 @@ pub fn is_block_field(native: &str) -> bool {
     })
 }
 
+/// A block with the field `field` (`locked`, `open`, `powered`), and a component name for it,
+/// for examples in errors.
+fn example_block(field: &str) -> (&'static str, &'static str) {
+    match field {
+        "locked" => ("chest", "coffer"),
+        "powered" => ("lever", "handle"),
+        _ => ("oak_door", "gate"),
+    }
+}
+
+/// The blocks that have the field `field`, in words.
+fn block_owners(field: &str) -> &'static str {
+    match crate::version::moving::WHO
+        .iter()
+        .find(|(f, _)| *f == field)
+    {
+        Some((_, who)) => who,
+        None => "chests, barrels, shulker boxes and other containers",
+    }
+}
+
+/// The error for a block's field (`locked`, `open`, `powered`) through component `comp`: it is
+/// the block's own, even when the component's root is that block (user, 2026-12-10). One
+/// wording for the checker and the script compiler.
+pub fn through_component(comp: &str, field: &str) -> String {
+    format!(
+        "`.{field}` through component `{comp}`: `{field}` (a field of {}) works only on the block itself, not through a component, even one whose root is that block",
+        block_owners(field)
+    )
+}
+
+/// How a component exposes a block's field: a state of its own that the block follows.
+pub fn expose_note(field: &str) -> String {
+    let (b, c) = example_block(field);
+    format!(
+        "to expose it, give the component a state the block follows: `component {c}({field}: bool) {{ <{b} {field}={{is_{field}}}/> pub state is_{field}: bool = {field}; }}`, and read `x.is_{field}`; or give the `<{b}>` itself a `ref`"
+    )
+}
+
+/// The error for a block's field of `what` (`` `<room>` ``), an element that isn't a block.
+pub fn not_a_block(what: &str, field: &str) -> String {
+    format!(
+        "{what} isn't a block: `{field}` (a field of {}) is the block's own, not that of an element holding one",
+        block_owners(field)
+    )
+}
+
+/// What to write instead of a block's field of something else.
+pub fn name_the_block(field: &str) -> String {
+    format!(
+        "give the block itself a `ref` (`<{} ref=\"b\">`) and write `b.{field}`",
+        example_block(field).0
+    )
+}
+
 /// A field only the runtime keeps, read through `native`.
 const fn kept(owner: Owner, name: &'static str, native: &'static str, observe: Observe) -> Field {
     Field {

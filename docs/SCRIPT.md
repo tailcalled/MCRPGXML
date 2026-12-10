@@ -1296,14 +1296,14 @@ The lamplighter's shades: an invisible husk with `<text_display text={if seen { 
 riding it, `seen` set by its `on:tick` handler while a player near it holds the lens, and
 `shade.remove_riders()` in its `on:death`. `seen` is per component instance: per spawner slot,
 which has one mob at a time; all the mobs one `spawn_near` call site makes share it.
-Their murk comes from the same `on:tick` handler, every 15 ticks: `squid_ink` (black; still at
+Their murk comes from the same `on:tick` handler, every 5 ticks: `squid_ink` (black; still at
 speed 0, sinking a little in air, about a second) 16 a call, `large_smoke` (rises, lingers
 longer) 6, and 3 `soul_fire_flame` at the chest. Density comes from the counts, not the
 interval: one `particle` command costs the server the same with 20 as with 3, while each
 `particles(shade, ...)` finds the mob again through its watch marker (`as @e[type=marker,tag=...]
 if score @s eid = ... on vehicle`, two selector scans a line) though the handler already runs as
-it: with every shade of the map alive, the timer test's peak was 263 commands a tick at 5 ticks
-(its budget is 200), 196 at 15 (the first round). Naming the handler's own entity `@s` would make it cheap
+it: with every shade of the map alive, the timer test's peak is 267 commands a tick at 5 ticks
+(196 at 15, the first round); its budget is 400 (user, 2026-12-10: a server manages far more). Naming the handler's own entity `@s` would make it cheap
 (shelved, user). The handler also takes the hunger a husk's blow gives off the players within 8
 blocks (`party.near(shade, 8).clear_effect("hunger")`: `effect clear`): the language has no event
 for "this mob hit a player", and the shade's own tick runs only where shades are, wherever the map
@@ -1457,6 +1457,15 @@ have a lever in the same place). When the case comes back, its template draws th
 and the switch's `place` runs `.write` after it: a lever comes back as it was left, as a component's
 `state` does.
 
+**Only on the block itself** (user, 2026-12-10). `x.powered`, `x.open` and `x.locked` (below) need `x` to
+name the vanilla block itself (its `ref` or `#id`). Through a component they are an error, even when the
+component's root is that block: refs stay private, and a component exposes such a field with a state of its
+own that the block follows (`component coffer(locked: bool) { <chest locked={is_locked}/> pub state is_locked:
+bool = locked; }`, then `x.is_locked`). An element holding the block (a `<group>`, a room) is an error too. The
+checker reports it where it knows the element or its component (`check::block_state`); through a `ref Prop` param
+or `x.children` the script compiler does (`Compiler::block_field_score`), as an error with the same words
+(`check::fields::through_component`, `not_a_block`).
+
 **What isn't noticed**: a wind charge or an explosion flipping a lever, a villager with AI walking
 through a wooden door, redstone. The next click on the block puts the score right.
 
@@ -1552,9 +1561,10 @@ gallery's `fog_bank`. **Needs a client**: the look.
 `lock:{predicates:{"minecraft:custom_data":"{rml_lock:1b}"}}` (minecraft-tech.md §15.6: an item
 predicate tested against the main hand; nothing carries that key). `locked` is a
 field of the container, as `open` is of a door (user, 2026-12-07): `x.locked` reads it and
-`x.locked = false;` assigns it, where `x` is the container itself or a component whose root is one; never an
-element that holds one, even exactly one (user, 2026-12-08). The checker reports it where it knows the element
-(`<vault>` isn't a container); through a `ref Prop` param or `x.children` the script compiler does, as an error. Its state is the score
+`x.locked = false;` assigns it, where `x` is the container itself; never an element that holds one, even
+exactly one (user, 2026-12-08), nor a component, even one whose root is the container (user, 2026-12-10; see
+"Blocks with a state of their own", "Only on the block itself"). The checker reports it where it knows the
+element; through a `ref Prop` param or `x.children` the script compiler does, as an error. Its state is the score
 `#<container>.lock` (1: locked), which starts as the world was built on the first load. An
 assignment stores it and calls its watchers, among them `<container>.lock`, which writes it
 (`data modify block ... lock set value ...` or `data remove block ... lock`) once the container's
@@ -2497,7 +2507,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
 - `src/script/timer_tests.rs` and `timers::tests`: timers ("Timers"): splitting into buckets,
   placement (no two jobs starting on one tick, the peak), and the lamplighter's timers (every
   job armed, no two jobs' first buckets on one tick, no other repeating `schedule`, the most
-  commands on one tick of a 200-tick cycle under 200; `--nocapture` prints it).
+  commands on one tick of a 200-tick cycle under 400, the budget (user, 2026-12-10); `--nocapture` prints it).
   `entity_tests`: an outdoor area's `enter` for a player 200 blocks above it (the interpreter
   checks selector boxes for players given a position) and not for one beside it;
   `spawn_near` mobs going with their `{% if %}` (one in an unloaded chunk swept once it loads);

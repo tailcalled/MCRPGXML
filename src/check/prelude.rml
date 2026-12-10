@@ -495,7 +495,8 @@ native let Entity.room: ref Room;
 native let Player.room: ref Room?;
 
 // A block's own state as it is now, whoever changed it (a player, a script, the markup); a script
-// may assign it. A lever's `powered`; a door's, a trapdoor's or a fence gate's `open`.
+// may assign it. A lever's `powered`; a door's, a trapdoor's or a fence gate's `open`. Only on the
+// block itself, never through a component (one exposes it with a state the block follows).
 native let Prop.powered: bool;
 native let Prop.open: bool;
 // A container's lock (`<chest locked>`): while it holds nobody can open it; a script may assign
