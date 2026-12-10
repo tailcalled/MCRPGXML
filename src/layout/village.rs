@@ -448,8 +448,7 @@ pub(super) fn village<'t>(
         )
     });
     let enclosure = enclosure(m, inst);
-    // (The stream keeps the layout's old name, `cluster`: renaming it would redraw every village.)
-    let rng = m.rng.fork_path(inst.path.segments()).fork("cluster");
+    let rng = m.rng.fork_path(inst.path.segments()).fork("village");
     let design = m.road_design(inst);
     let (street_w, lane_w) = (design.width, design.lanes);
 
