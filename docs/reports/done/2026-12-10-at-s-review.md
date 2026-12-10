@@ -101,3 +101,5 @@ Q.14 **Tests the alternative needs:**
 Q.15 **Expected saving.** `@e[type=marker,…]` scans every loaded marker, and that includes every frame and watch marker. So for tick/spawn handlers the clone removes two of those scans per command that names the own entity, which is all the shades' `drift` and `puff` need.
 
 Main files: `/home/carl/GitHub/MCRPGXML/src/script/entities.rs`, `/home/carl/GitHub/MCRPGXML/src/script/frames.rs`, `/home/carl/GitHub/MCRPGXML/src/script/events.rs`, `/home/carl/GitHub/MCRPGXML/src/script/flow/{mod,print,native,choose}.rs`, `/home/carl/GitHub/MCRPGXML/src/script/sim.rs`, `/home/carl/GitHub/MCRPGXML/docs/SCRIPT.md`, `/home/carl/GitHub/MCRPGXML/docs/proposals/script-ir.md`, `/home/carl/GitHub/MCRPGXML/docs/research/minecraft-tech.md`.
+
+**User (2026-12-10):** Q.1 rethink the line (dispatchers through the IR). Q.2 `/function` by hand needn't be considered. Q.3 agreed. Q.5 caught once frames are post-IR code. The targeted alternative: not worth its complexity yet: `@s` shelved. Q.6 fix. Q.7/Q.8 unimportant. Q.9 fix. Q.10-12 OK.

@@ -24,9 +24,10 @@ it came from. Remove items when they're done (the commit message says so).
   the IR says *what* (program terms: "the entity of element P"), lowering produces **structured Minecraft commands**
   (functions of `Cmd`s: an `execute` chain as data, selectors as data; their syntax in the version layer), **optimisation
   passes** run over that across the graph of functions (first: "who is `@s` on entry", over all callers, then `@s` where it
-  applies; the condition fusing `print.rs` does ad hoc today could move there), and the printer only writes text. The
-  murk shades' particles hit the command budget because a handler's own entity costs two selector scans. Feasibility of
-  the `@s` pass under review (2026-12-10).
+  applies; the condition fusing `print.rs` does ad hoc today could move there), and the printer only writes text. **The
+  dispatchers go through the IR too** (user, 2026-12-10: the line was drawn too far out; polls and handler dispatch are
+  program logic); only the frame runtime stays hand-written. **The `@s` pass is shelved** (adversarial review,
+  docs/reports/current/2026-12-10-at-s-review.md; user: not worth its complexity yet). A cleanup, not urgent.
 - **Riders beyond text displays** (shades rework, 2026-12-09; awaiting the user's word on the design): an entity among an
   entity's children rides it, but only a `<text_display>` can yet, without handlers (a "not yet" error). A mob riding a mob
   (a jockey) needs its own watch marker (`hurt`/`death`), ids at birth (handlers of one of many), click boxes that follow,
