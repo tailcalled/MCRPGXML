@@ -18,6 +18,13 @@ it came from. Remove items when they're done (the commit message says so).
   easy ones may come earlier.
 
 ## Runtime (script compiler)
+- **Finish the IR's world side, as designed** (found 2026-12-10; docs/proposals/script-ir.md lines 161, 196, 202, 335):
+  the rewrite built control flow and values as IR, but world commands are `Op::Run` text lines with the entity selection
+  baked in when the IR is built (`entities.rs` `ent_context`). Due: `runs_as` per function, world ops with structured
+  context (`As(entity)`, `At(entity)`...), the built-ins as the planned table, `@s` and selectors written only by the
+  printer. Then (user, 2026-12-10, accepted): an `@s` pass, "who is `@s` here?", so a per-mob handler's own entity costs
+  one `@s` instead of two selector scans (the murk shades' particles hit the command budget because of it). First check
+  that every way a per-mob handler starts (tick, hurt, death, spawn, spawner mobs) runs it as the mob.
 - **Riders beyond text displays** (shades rework, 2026-12-09; awaiting the user's word on the design): an entity among an
   entity's children rides it, but only a `<text_display>` can yet, without handlers (a "not yet" error). A mob riding a mob
   (a jockey) needs its own watch marker (`hurt`/`death`), ids at birth (handlers of one of many), click boxes that follow,
