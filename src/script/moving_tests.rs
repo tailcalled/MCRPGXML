@@ -264,18 +264,71 @@ fn a_lever_in_a_case_is_there_with_it_and_comes_back_as_it_was() {
     assert!(is(&s, high, "powered=true"), "as the player left it");
 }
 
+/// A block's fields (`powered`, `open`, `locked`) are the block's own (user, 2026-12-10): on the
+/// block itself they work; through a component they are an error, even when the component's root
+/// is that block, and the error shows how to expose one.
 #[test]
-fn a_component_that_is_a_lever_has_its_state_and_its_click() {
+fn block_fields_only_on_the_block_itself() {
+    let comps = "component knob() -> Prop { <lever/> }
+component hatch() -> Prop { <oak_trapdoor/> }
+component coffer() -> Prop { <chest/> }";
+    for (field, block, comp, want, note) in [
+        (
+            "powered",
+            "lever",
+            "knob",
+            "`.powered` through component `knob`: `powered` (a field of a lever) works only on the block itself, not through a component, even one whose root is that block",
+            "to expose it, give the component a state the block follows: `component handle(powered: bool) { <lever powered={is_powered}/> pub state is_powered: bool = powered; }`, and read `x.is_powered`; or give the `<lever>` itself a `ref`",
+        ),
+        (
+            "open",
+            "oak_trapdoor",
+            "hatch",
+            "`.open` through component `hatch`: `open` (a field of doors, trapdoors and fence gates) works only on the block itself",
+            "`component gate(open: bool) { <oak_door open={is_open}/> pub state is_open: bool = open; }`",
+        ),
+        (
+            "locked",
+            "chest",
+            "coffer",
+            "`.locked` through component `coffer`: `locked` (a field of chests, barrels, shulker boxes and other containers) works only on the block itself",
+            "`component coffer(locked: bool) { <chest locked={is_locked}/> pub state is_locked: bool = locked; }`",
+        ),
+    ] {
+        let members = format!(
+            "state n: int = 0; when x.{field} {{ n = 1; }} fn f() {{ x.{field} = false; }}"
+        );
+        // The block itself: read and assigned.
+        let own = check_str(&(map(&members, &format!("<{block} ref=\"x\"/>")) + comps));
+        assert_eq!(own.errors(), 0, "{}", own.program.render_diagnostics());
+        // Through a component rooted in it: read and assigned, an error each.
+        let through = check_str(&(map(&members, &format!("<{comp} ref=\"x\"/>")) + comps));
+        let shown = through.program.render_diagnostics();
+        assert_eq!(through.errors(), 2, "{shown}");
+        assert!(shown.contains(want) && shown.contains(note), "{shown}");
+    }
+}
+
+/// A component that is a lever: its click, and its state exposed the way a component exposes a
+/// block's field, with a state of its own the lever follows.
+#[test]
+fn a_component_that_is_a_lever_exposes_its_state_with_its_own() {
     let c = build(
         &(map(
             "state n: int = 0;
     state heard: int = 0;
     fn used() { heard += 1; }
-    when wheel.powered { n += 1; }
-    fn back() { wheel.powered = false; }",
+    when wheel.is_on { n += 1; }
+    fn back() { wheel.set(false); }",
             "<wheel ref=\"wheel\" on:use={used}/>
-             <wheel ref=\"spare\" powered/>{% if spare.powered %}<cat name=\"On\" ai={false}/>{% endif %}",
-        ) + "component wheel(..rest) -> Prop { <lever {..rest} on:use={turn}/> state turns: int = 0; fn turn() { turns += 1; } }"),
+             <wheel ref=\"spare\" lit={true}/>{% if spare.is_on %}<cat name=\"On\" ai={false}/>{% endif %}",
+        ) + "component wheel(lit: bool = false, ..rest) -> Prop {
+    <lever ref=\"handle\" powered={is_on} {..rest} on:use={turn}/>
+    pub state is_on: bool = lit;
+    state turns: int = 0;
+    fn turn() { turns += 1; is_on = handle.powered; }
+    pub fn set(v: bool) { is_on = v; }
+}"),
     );
     assert!(
         c.world
@@ -284,8 +337,10 @@ fn a_component_that_is_a_lever_has_its_state_and_its_click() {
             .any(|e| e.name_plain().as_deref() == Some("On")),
         "the initial world shows the case"
     );
-    let lever = at(&c, "wheel/lever");
+    let lever = at(&c, "wheel/handle");
+    let spare = at(&c, "spare/handle");
     let mut s = loaded(&c);
+    assert!(is(&s, spare, "powered=true") && is(&s, lever, "powered=false"));
     s.use_block(0, lever, false);
     assert_eq!((st(&s, "n"), st(&s, "heard")), (Some(1), Some(1)));
     assert_eq!(
@@ -293,6 +348,7 @@ fn a_component_that_is_a_lever_has_its_state_and_its_click() {
         Some(1),
         "the component's own handler too"
     );
+    assert_eq!(s.score("#m/map/area/wheel.is_on", "m.state"), Some(1));
     s.call("m:m/back", None);
     assert!(is(&s, lever, "powered=false"));
 }
@@ -378,7 +434,7 @@ fn a_block_without_the_state_says_who_has_it() {
         (
             "<knob ref=\"x\"/>",
             "state n: int = 0; when x.open { n = 1; }",
-            "`<lever>` has no `open`",
+            "`.open` through component `knob`",
         ),
         (
             "<lever ref=\"x\"/>",
@@ -394,7 +450,7 @@ fn a_block_without_the_state_says_who_has_it() {
         (
             "<knob ref=\"x\"/>",
             "fn f() { x.locked = false; }",
-            "`<lever>` has no `locked`",
+            "`.locked` through component `knob`",
         ),
         (
             "<chest ref=\"x\"/>",
@@ -405,12 +461,12 @@ fn a_block_without_the_state_says_who_has_it() {
         (
             "<group ref=\"x\"><chest/></group>",
             "fn f() { x.locked = false; }",
-            "`<group>` isn't a container: `locked` is a container's own",
+            "`<group>` isn't a block: `locked` (a field of chests, barrels, shulker boxes and other containers) is the block's own",
         ),
         (
             "<vault ref=\"x\"/>",
             "state n: int = 0; when x.locked { n = 1; }",
-            "give the container itself a `ref` (`<chest ref=\"box\">`) and write `box.locked`",
+            "`.locked` through component `vault`",
         ),
     ] {
         let c = check_str(

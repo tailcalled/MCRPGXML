@@ -87,31 +87,22 @@ impl<'a> Compiler<'a> {
             .then(|| q.clone())
     }
 
-    /// The score of `field` of the element at `p`: its block's, or that of the only block in it
-    /// that has one.
+    /// The score of `field` of the block at `p` (a vanilla block: `Compiler::block_field_score`
+    /// checked), if it has that state.
     pub fn moving_score(&mut self, p: &Path, field: &str, span: Span) -> Result<Holder, Unsup> {
-        let found: Vec<Path> = self
-            .blocks_at(p)
-            .into_iter()
-            .filter(|(_, id)| moving::moving(id).is_some_and(|m| m.field == field))
-            .map(|(q, _)| q)
-            .collect();
-        match found.as_slice() {
-            [q] => self.moving_block(q).map(|m| m.score).ok_or_else(|| {
-                Unsup::new(span, format!("`.{field}` of a block that isn't placed"))
-            }),
-            [] => Err(Unsup::new(
+        let has = matches!(
+            &self.tree.node(p).map(|n| &n.kind),
+            Some(Kind::Vanilla { id, .. }) if moving::moving(id).is_some_and(|m| m.field == field)
+        );
+        if !has {
+            return Err(Unsup::new(
                 span,
                 format!("`.{field}` of something without it"),
-            )),
-            _ => Err(Unsup::new(
-                span,
-                format!(
-                    "`.{field}` of something with {} blocks that have it",
-                    found.len()
-                ),
-            )),
+            ));
         }
+        self.moving_block(p)
+            .map(|m| m.score)
+            .ok_or_else(|| Unsup::new(span, format!("`.{field}` of a block that isn't placed")))
     }
 
     /// The block at `q` as one the scripts know (registered the first time).

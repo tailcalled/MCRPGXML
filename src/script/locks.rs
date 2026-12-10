@@ -16,6 +16,7 @@ use super::Unsup;
 use super::flow::Num;
 use super::names::{self, Holder};
 use super::retry::{self, Part};
+use crate::check::fields;
 use crate::datapack::{Function, ResourceId};
 use crate::expand::{Kind, Path, Value};
 use crate::layout::Thing;
@@ -23,10 +24,6 @@ use crate::syntax::ast::Registry;
 use crate::syntax::source::Span;
 use crate::version::commands as cmd;
 use crate::world::BlockPos;
-
-/// `.locked` on something that isn't a container, where only the script compiler sees it (the
-/// checker reports the elements it knows, by name).
-pub const NOT_A_CONTAINER: &str = "`.locked` of something that isn't a container: only a container itself (`<chest>`, `<barrel>`, a shulker box...) has a lock, not an element that holds one; give the container a `ref` (`<chest ref=\"box\">`) and write `box.locked`";
 
 impl Compiler<'_> {
     /// The containers at or under `p` (in tree order): their element and block.
@@ -55,12 +52,34 @@ impl Compiler<'_> {
 
     /// The score of `field` of the element at `p`, a field of a block that scripts may assign
     /// (`crate::check::fields::is_block_field`): a container's `locked`, or a block's own state.
+    /// Only the block itself has it (user, 2026-12-10): never a component, even one whose root is
+    /// that block, nor an element holding one. The checker reports this where it knows the
+    /// element; this catches the rest (a `ref Prop` param, `x.children`).
     pub fn block_field_score(
         &mut self,
         p: &Path,
         field: &str,
         span: Span,
     ) -> Result<Holder, Unsup> {
+        let wrong = match self.tree.node(p).map(|n| &n.kind) {
+            Some(Kind::Vanilla {
+                registry: Registry::Block,
+                ..
+            }) => None,
+            Some(Kind::Component { name, .. }) => Some(format!(
+                "{}; {}",
+                fields::through_component(name, field),
+                fields::expose_note(field)
+            )),
+            _ => Some(format!(
+                "{}; {}",
+                fields::not_a_block(&format!("`.{field}` of an element that"), field),
+                fields::name_the_block(field)
+            )),
+        };
+        if let Some(msg) = wrong {
+            return Err(Unsup::wrong(span, msg));
+        }
         if field == "locked" {
             self.lock_score(p, span)
         } else {
@@ -68,23 +87,14 @@ impl Compiler<'_> {
         }
     }
 
-    /// The lock score of the container the element at `p` is (itself, or a component rooted in
-    /// one): never a container it merely holds (user, 2026-12-08). The checker reports this where
-    /// it knows the element; this catches the rest (a `ref Prop` param, `x.children`).
+    /// The lock score of the block at `p`, if it is a container.
     fn lock_score(&mut self, p: &Path, span: Span) -> Result<Holder, Unsup> {
-        let mut q = p.clone();
-        // Through components to the element they are (bounded: a tree is finite, 64 is plenty).
-        for _ in 0..64 {
-            match self.tree.node(&q) {
-                Some(n) if matches!(n.kind, Kind::Component { .. }) && n.children.len() == 1 => {
-                    q = n.children[0].path.clone();
-                }
-                _ => break,
-            }
-        }
-        match self.containers_of(&q).into_iter().find(|(c, _)| *c == q) {
+        match self.containers_of(p).into_iter().find(|(c, _)| c == p) {
             Some((q, at)) => Ok(self.lock_known(&q, at)),
-            None => Err(Unsup::wrong(span, NOT_A_CONTAINER)),
+            None => Err(Unsup::wrong(
+                span,
+                "`.locked` of a block that isn't a container: containers (chests, barrels, shulker boxes...) have it",
+            )),
         }
     }
 

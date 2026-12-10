@@ -373,8 +373,12 @@ component cat_spot() {
   it (players change it too) and `lever.powered = true;` sets it; the last writer wins. An `on:use` handler runs after the block has
   moved. Redstone isn't followed.
 - **Containers**: `locked` is a field like `open`. `<chest locked>` can't be opened while it holds; `x.locked = false;`
-  opens it, `x.locked` reads it, and a reactive `locked={c}` follows `c` (the last writer wins). Only a container itself has it (or a component whose root is one), not an element holding one:
-  give the chest a `ref` and write `box.locked`. Rooms, floors and buildings: `lock_doors()` / `unlock_doors()` (iron doors in their place).
+  opens it, `x.locked` reads it, and a reactive `locked={c}` follows `c` (the last writer wins). Only a container itself has it, not an element holding one:
+  give the chest a `ref` and write `box.locked`.
+- **Only on the block itself**: `powered`, `open` and `locked` in code need a `ref` or `#id` of the block itself.
+  Through a component they are an error, even when its root is that block; a component exposes one with a state the
+  block follows: `component coffer(locked: bool) { <chest locked={is_locked}/> pub state is_locked: bool = locked; }`,
+  read as `x.is_locked`. Rooms, floors and buildings: `lock_doors()` / `unlock_doors()` (iron doors in their place).
 
 ## 10. Randomness and seeds
 

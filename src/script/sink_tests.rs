@@ -774,9 +774,10 @@ fn locked_containers_open_by_assignment_and_follow_the_state() {
     assert!(s.locked.contains(&at(barrel)), "the value didn't change");
 }
 
-/// `.locked` is a container's own, never that of an element holding one (user, 2026-12-08):
-/// through a `ref Prop` param, where the checker can't see what it gets, the script compiler
-/// says so, as an error; the container itself, or a component rooted in one, works.
+/// `.locked` is a container's own, never that of an element holding one (user, 2026-12-08), nor
+/// of a component, even one rooted in the container (user, 2026-12-10): through a `ref Prop`
+/// param, where the checker can't see what it gets, the script compiler says so, as an error;
+/// the container itself works.
 #[test]
 fn locked_through_a_param_is_only_a_containers_own() {
     let src = |given: &str| {
@@ -793,30 +794,37 @@ component coffer() -> Prop {{ <chest locked/> }}
             ))
         )
     };
-    for ok in ["own", "rooted"] {
-        build(&src(ok));
+    build(&src("own"));
+    for (given, want) in [
+        (
+            "held",
+            "`.locked` of an element that isn't a block: `locked` (a field of chests, barrels, shulker boxes and other containers) is the block's own, not that of an element holding one; give the block itself a `ref` (`<chest ref=\"b\">`) and write `b.locked`",
+        ),
+        (
+            "rooted",
+            "`.locked` through component `coffer`: `locked` (a field of chests, barrels, shulker boxes and other containers) works only on the block itself",
+        ),
+    ] {
+        let checked = check_str(&src(given));
+        assert_eq!(
+            checked.errors(),
+            0,
+            "{}",
+            checked.program.render_diagnostics()
+        );
+        let errs = match compile(&checked, 0) {
+            Ok(c) => c.diagnostics,
+            Err(d) => d,
+        };
+        let shown: String = errs
+            .iter()
+            .map(|d| d.render(&checked.program.sources))
+            .collect();
+        assert!(
+            errs.iter().any(|d| d.is_error()) && shown.contains(want),
+            "{given}: {shown}"
+        );
     }
-    let checked = check_str(&src("held"));
-    assert_eq!(
-        checked.errors(),
-        0,
-        "{}",
-        checked.program.render_diagnostics()
-    );
-    let errs = match compile(&checked, 0) {
-        Ok(c) => c.diagnostics,
-        Err(d) => d,
-    };
-    let shown: String = errs
-        .iter()
-        .map(|d| d.render(&checked.program.sources))
-        .collect();
-    assert!(
-        errs.iter().any(|d| d.is_error())
-            && shown.contains("`.locked` of something that isn't a container")
-            && shown.contains("write `box.locked`"),
-        "{shown}"
-    );
 }
 
 #[test]
