@@ -18,13 +18,15 @@ it came from. Remove items when they're done (the commit message says so).
   easy ones may come earlier.
 
 ## Runtime (script compiler)
-- **Finish the IR's world side, as designed** (found 2026-12-10; docs/proposals/script-ir.md lines 161, 196, 202, 335):
-  the rewrite built control flow and values as IR, but world commands are `Op::Run` text lines with the entity selection
-  baked in when the IR is built (`entities.rs` `ent_context`). Due: `runs_as` per function, world ops with structured
-  context (`As(entity)`, `At(entity)`...), the built-ins as the planned table, `@s` and selectors written only by the
-  printer. Then (user, 2026-12-10, accepted): an `@s` pass, "who is `@s` here?", so a per-mob handler's own entity costs
-  one `@s` instead of two selector scans (the murk shades' particles hit the command budget because of it). First check
-  that every way a per-mob handler starts (tick, hurt, death, spawn, spawner mobs) runs it as the mob.
+- **Finish the IR's world side, as designed, with a structured-command stage** (found 2026-12-10; user, 2026-12-10;
+  docs/proposals/script-ir.md: `runs_as`, `struct Cmd` / `enum Pre` / `enum Test` / `enum Act`): today world commands are
+  `Op::Run` text lines with the entity selection baked in when the IR is built (`entities.rs` `ent_context`). Stages:
+  the IR says *what* (program terms: "the entity of element P"), lowering produces **structured Minecraft commands**
+  (functions of `Cmd`s: an `execute` chain as data, selectors as data; their syntax in the version layer), **optimisation
+  passes** run over that across the graph of functions (first: "who is `@s` on entry", over all callers, then `@s` where it
+  applies; the condition fusing `print.rs` does ad hoc today could move there), and the printer only writes text. The
+  murk shades' particles hit the command budget because a handler's own entity costs two selector scans. Feasibility of
+  the `@s` pass under review (2026-12-10).
 - **Riders beyond text displays** (shades rework, 2026-12-09; awaiting the user's word on the design): an entity among an
   entity's children rides it, but only a `<text_display>` can yet, without handlers (a "not yet" error). A mob riding a mob
   (a jockey) needs its own watch marker (`hurt`/`death`), ids at birth (handlers of one of many), click boxes that follow,
