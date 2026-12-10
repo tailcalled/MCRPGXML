@@ -22,7 +22,7 @@
 use crate::expand::Value;
 use crate::layout::{Attrs, Placed, ROAD_HALF, Reach, Thing};
 
-use super::features::Underground;
+use super::features::{SideRoad, Underground};
 use super::grid::{Grid, lerp, smoothstep};
 use super::noise;
 use super::shape::{NO_WATER, RoadDist};
@@ -347,56 +347,60 @@ pub fn plan<T: Copy>(
     }
 
     // Side passages: from where each side path (an area inside the underground one) comes
-    // nearest the route straight to what it leads off (along the grid direction nearest the
-    // way to the road), then along the path.
+    // nearest what it leads off straight to it (along the grid direction nearest the way
+    // there), then along the path. What it leads off is the road, or a site standing on it
+    // (the hall's side chambers lead off the hall): then the passage joins that site's room,
+    // round its corner where the path starts beyond its end, never the tunnel past it (a
+    // chamber longer than the hall had its passage reach the road beyond the hall's grate).
     for u in unders {
-        for road in &u.side_roads {
-            let Some(&(mx, mz)) = road.iter().min_by_key(|&&(x, z)| {
-                let d = dr.get(x, z).unwrap_or(f32::MAX);
-                ((d * 16.0) as i64, x, z)
-            }) else {
+        for side in &u.side_roads {
+            let road = &side.cells;
+            let Some((mx, mz, legs)) = passage_legs(side, route, &k_at, &|x, z| dr.get(x, z))
+            else {
                 continue;
             };
             let floor = surface_at(mx, mz);
-            let (rx, rz, _) = route[k_at(mx, mz)];
-            let (ddx, ddz) = (rx - mx, rz - mz);
-            let (sx, sz) = if ddz.abs() >= ddx.abs() {
-                (0, ddz.signum())
-            } else {
-                (ddx.signum(), 0)
-            };
-            // Three wide across the way it runs.
-            let (px, pz) = (sz.abs(), sx.abs());
-            let passage = |cells: &Grid<Cell>, s: i32| -> bool {
-                (-1..=1).all(|o| {
-                    let (x, z) = (mx + sx * s + px * o, mz + sz * s + pz * o);
-                    cells.get(x, z).is_some_and(|c| !c.carved())
-                })
-            };
-            let mut end = None;
-            if (sx, sz) != (0, 0) {
-                for step in 1..=MAX_PASSAGE {
-                    if !passage(&caves.cells, step) {
-                        end = Some(step);
+            // Its cells, three wide across the way each leg runs: a leg of a known length
+            // (round a corner) to its end, the last on until it meets carved space (not its
+            // own); carved only if it does.
+            let mut cells: Vec<(i32, i32, bool)> = Vec::new();
+            let (mut x, mut z) = (mx, mz);
+            let mut met = false;
+            for &(sx, sz, len) in &legs {
+                let (px, pz) = (sz.abs(), sx.abs());
+                let across =
+                    |x: i32, z: i32| (-1..=1).map(move |o| (x + px * o, z + pz * o, o != 0));
+                let own = |cells: &[(i32, i32, bool)], x: i32, z: i32| {
+                    cells.iter().any(|c| (c.0, c.1) == (x, z))
+                };
+                cells.extend(across(x, z));
+                let mut end = len.unwrap_or(0);
+                for step in 1..=len.unwrap_or(MAX_PASSAGE) {
+                    let (ax, az) = (x + sx * step, z + sz * step);
+                    if across(ax, az).any(|(cx, cz, _)| {
+                        !own(&cells, cx, cz) && caves.cells.get(cx, cz).is_none_or(|c| c.carved())
+                    }) {
+                        met = true;
                         break;
                     }
+                    cells.extend(across(ax, az));
+                    end = step;
                 }
+                if met {
+                    break;
+                }
+                (x, z) = (x + sx * end, z + sz * end);
             }
-            if let Some(end) = end {
-                for s in 0..end {
-                    for o in -1..=1 {
-                        let (x, z) = (mx + sx * s + px * o, mz + sz * s + pz * o);
-                        let t = floor + 4 - i32::from(o != 0 && noise::unit(k_roof, x, z) < 0.4);
-                        let c = Cell {
-                            floor,
-                            top: t,
-                            style: 0,
-                            road: false,
-                            slab: false,
-                        };
-                        carve(&mut caves.cells, x, z, c, false);
-                    }
-                }
+            for &(cx, cz, side) in cells.iter().filter(|_| met) {
+                let t = floor + 4 - i32::from(side && noise::unit(k_roof, cx, cz) < 0.4);
+                let c = Cell {
+                    floor,
+                    top: t,
+                    style: 0,
+                    road: false,
+                    slab: false,
+                };
+                carve(&mut caves.cells, cx, cz, c, false);
             }
             // Three wide whichever way the path winds.
             for &(x, z) in road {
@@ -422,7 +426,12 @@ pub fn plan<T: Copy>(
     for s in sites {
         let roads = unders
             .iter()
-            .flat_map(|u| u.side_roads.iter().flatten().map(|&(x, z)| (x, z, 0)))
+            .flat_map(|u| {
+                u.side_roads
+                    .iter()
+                    .flat_map(|r| &r.cells)
+                    .map(|&(x, z)| (x, z, 0))
+            })
             .chain(unders.iter().flat_map(|u| {
                 let (a, b) = (u.along.0, u.along.1.min(n - 1));
                 (a.min(b)..=b).map(|k| (route[k].0, route[k].1, wider(k)))
@@ -488,6 +497,61 @@ pub fn plan<T: Copy>(
         }
     }
     caves
+}
+
+/// One leg of a side passage: a grid direction, and how far it runs (`None`: on until it
+/// meets carved space).
+type Leg = (i32, i32, Option<i32>);
+
+/// A side passage's way from its path to what it leads off (`plan`): the path's cell it
+/// starts from and its legs. To the road: from the path's cell nearest it, straight. To a site
+/// standing on the road: from the cell nearest its footprint, straight where the path is
+/// abreast of it, else first along the road (beside the site, on the path's side of it) into
+/// its span, then across into it.
+fn passage_legs(
+    side: &SideRoad,
+    route: &[(i32, i32, i32)],
+    k_at: &dyn Fn(i32, i32) -> usize,
+    dr: &dyn Fn(i32, i32) -> Option<f32>,
+) -> Option<(i32, i32, Vec<Leg>)> {
+    if side.leads_off.is_empty() {
+        let &(mx, mz) = side.cells.iter().min_by_key(|&&(x, z)| {
+            let d = dr(x, z).unwrap_or(f32::MAX);
+            ((d * 16.0) as i64, x, z)
+        })?;
+        let (rx, rz, _) = route[k_at(mx, mz)];
+        let (dx, dz) = (rx - mx, rz - mz);
+        let (sx, sz) = if dz.abs() >= dx.abs() {
+            (0, dz.signum())
+        } else {
+            (dx.signum(), 0)
+        };
+        return ((sx, sz) != (0, 0)).then(|| (mx, mz, vec![(sx, sz, None)]));
+    }
+    let gap = |v: i32, lo: i32, hi: i32| (lo - v).max(v - hi).max(0);
+    let (&(mx, mz), &(lo, hi)) = side
+        .cells
+        .iter()
+        .flat_map(|c| side.leads_off.iter().map(move |f| (c, f)))
+        .min_by_key(|&(&(x, z), &(lo, hi))| {
+            let (gx, gz) = (gap(x, lo.0, hi.0), gap(z, lo.1, hi.1));
+            (gx.max(gz), gx + gz, x, z)
+        })?;
+    let (dx, dz) = (mx.clamp(lo.0, hi.0) - mx, mz.clamp(lo.1, hi.1) - mz);
+    let legs = if dx == 0 || dz == 0 {
+        vec![(dx.signum(), dz.signum(), None)]
+    } else if grid_step(route, k_at(mx, mz)).0 != 0 {
+        // Round the corner, along the road first.
+        vec![(dx.signum(), 0, Some(dx.abs())), (0, dz.signum(), None)]
+    } else {
+        vec![(0, dz.signum(), Some(dz.abs())), (dx.signum(), 0, None)]
+    };
+    // (Standing on it already: nothing to carve.)
+    Some((
+        mx,
+        mz,
+        legs.into_iter().filter(|l| (l.0, l.1) != (0, 0)).collect(),
+    ))
 }
 
 /// What the mountain over an underground area needs from `shape` besides the carved space.
@@ -766,5 +830,38 @@ pub fn enforce(caves: &Caves, hi: &mut Grid<i32>) {
         if c.carved() {
             hi.v[i] = hi.v[i].max(c.top + COVER);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A road running east along z = 0 and a side path from (33, -15) away from it, north.
+    fn legs(leads_off: Vec<((i32, i32), (i32, i32))>) -> (i32, i32, Vec<Leg>) {
+        let route: Vec<(i32, i32, i32)> = (0..60).map(|x| (x, 0, 130)).collect();
+        let side = SideRoad {
+            cells: (15..25).map(|d| (33, -d)).collect(),
+            leads_off,
+        };
+        passage_legs(&side, &route, &|x, _| x.clamp(0, 59) as usize, &|_, z| {
+            Some(z.abs() as f32)
+        })
+        .expect("a way")
+    }
+
+    #[test]
+    fn a_side_passage_joins_what_it_leads_off_round_its_corner() {
+        // Off the road: straight to it from the path's nearest cell.
+        assert_eq!(legs(Vec::new()), (33, -15, vec![(0, 1, None)]));
+        // Off a hall standing on the road (x 10 to 30) that the path starts beyond: first
+        // along the road into the hall's span, then across into the hall, never straight on
+        // to the road past its end (where the hall's grate doesn't reach).
+        let (x, z, l) = legs(vec![((10, -10), (30, 10))]);
+        assert_eq!((x, z), (33, -15));
+        assert_eq!(l, vec![(-1, 0, Some(3)), (0, 1, None)]);
+        // Abreast of it: straight across.
+        let (_, _, l) = legs(vec![((20, -10), (40, 10))]);
+        assert_eq!(l, vec![(0, 1, None)]);
     }
 }

@@ -251,9 +251,19 @@ pub struct Underground {
     pub k_out: usize,
     /// The underground area's whole stretch of route (indices, inclusive).
     pub along: (usize, usize),
-    /// The roads of the areas inside it (side passages off what stands on the road), as
-    /// (x, z) points.
-    pub side_roads: Vec<Vec<(i32, i32)>>,
+    /// The roads of the areas inside it (side passages off what stands on the road).
+    pub side_roads: Vec<SideRoad>,
+}
+
+/// A side path inside an underground area (`Underground::side_roads`).
+#[derive(Clone, Debug)]
+pub struct SideRoad {
+    /// Its centre line, as (x, z) points.
+    pub cells: Vec<(i32, i32)>,
+    /// What it leads off, when that is a site on the road rather than the road itself (the
+    /// hall's side chambers lead off the hall): the footprints (min, max) of what stands
+    /// beside it in its parent. Its passage joins them, never the tunnel past them.
+    pub leads_off: Vec<((i32, i32), (i32, i32))>,
 }
 
 impl Underground {
@@ -719,12 +729,37 @@ fn underground(a: &Placed<'_>, route: &[(i32, i32)]) -> Underground {
         Some(&(lo, hi)) if hi + reach >= k1 && hi >= lo + 2 => lo + 1,
         _ => k1.saturating_sub(2),
     };
-    let mut side_roads = Vec::new();
-    for p in a.walk() {
-        if p.thing == crate::layout::Thing::Area && !std::ptr::eq(p, a) && !p.road.is_empty() {
-            side_roads.push(p.road.iter().map(|q| (q.x, q.z)).collect());
+    /// The side paths under `p`, each with what it leads off: the things beside it in its
+    /// parent, unless the parent is the underground area itself (then it leads off the road).
+    fn sides(p: &Placed<'_>, top: bool, out: &mut Vec<SideRoad>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        let is_side = |c: &Placed<'_>| c.thing == crate::layout::Thing::Area && !c.road.is_empty();
+        let leads_off: Vec<((i32, i32), (i32, i32))> = if top {
+            Vec::new()
+        } else {
+            p.children
+                .iter()
+                .filter(|c| c.thing != crate::layout::Thing::Area)
+                .map(|c| {
+                    let m = c.max();
+                    ((c.min.x, c.min.z), (m.x, m.z))
+                })
+                .collect()
+        };
+        for c in &p.children {
+            if is_side(c) {
+                out.push(SideRoad {
+                    cells: c.road.iter().map(|q| (q.x, q.z)).collect(),
+                    leads_off: leads_off.clone(),
+                });
+            }
+            sides(c, false, out, depth + 1);
         }
     }
+    let mut side_roads = Vec::new();
+    sides(a, true, &mut side_roads, 0);
     let k_in = k_in.min(k1);
     Underground {
         path: a.path.clone(),

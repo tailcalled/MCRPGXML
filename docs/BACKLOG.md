@@ -359,12 +359,19 @@ it came from. Remove items when they're done (the commit message says so).
   - `<mountain>` doesn't look like a mountain (perhaps only its low height).
   - A sea stack's stairs run on far past the stack; the user's guess is that its height, the slope and its place
     are overconstrained.
-- **The Lamplighter fails its checks at 12 of 21 seeds** (found 2026-12-08 with the new ignored test
-  `terrain::tests::lamplighter_seed_sweep`, seeds 0-19 and 42; identical on master before terrain v9, so not v9's):
-  the hall's grate can be walked round (seeds 1, 9, 14, 15, 18: a way round its far doorway, e.g. seed 1 at
-  x 499-504, z 39-43), the road inside steps more than 2 half blocks (4, 5), the causeway has water on both
-  sides too rarely (6, 10, 16), a sea stack is joined to the road by dry ground (2), the village's ground is
-  raised 2 (42). The suite only runs seed 0.
+- **The Lamplighter fails its checks at 3 of 21 seeds** (`terrain::tests::lamplighter_seed_sweep`, seeds 0-19 and
+  42; 12 before the seed-sweep fixes of 2026-12-10: the grate, the causeway and the sea stack hold at every seed now).
+  What is left is the checks asking more than the design gives, for the user to decide:
+  - seed 5: the road inside spans 1.5 blocks, the check wants 2. The cave's humps are `floor(g / 16)` blocks over a
+    natural stretch of g blocks (the steepest a bow can be at a block in 4), and at this seed the stretches beside the
+    shrine are 19 and 9 blocks with the entry and the exit at one level. A hump shaped to use the slope fully (ramps of a
+    block in 4 and a top) would give 2 blocks from 16 blocks of cave.
+  - seed 8: beside the exit mouth (4 rows in, 9 to 12 blocks out) the mountain stands 3 above the road, the check wants
+    4. There it is the far mountains' foothills (3 to 9 blocks over the land) on land 1 to 2 below the road, less the
+    far detail (P.8).
+  - seed 42: 2 blocks of fill beside Emberwick's access road (its downhill bank, 2.6 blocks wide per block of height,
+    eases out past the 5 shoulder columns that are marked as road), 15 blocks from the nearest village site but inside
+    the rectangle round the sites that `village_keeps_its_ground` measures.
 - **Full steps on the road** (found 2026-12-03 while testing widths; at width 3 too, so fixing it changes
   every map): a road never needs a jump along its middle, but off it some neighbouring columns stand
   a whole block apart: on the inside of a bend, where the rows of one step and the next meet, and where a half
