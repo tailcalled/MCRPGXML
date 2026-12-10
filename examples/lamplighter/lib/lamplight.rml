@@ -245,29 +245,34 @@ component murk_shade(count: int = 1, respawn: duration? = none) {
     {% endif %}
 }
 
-// One Murk shade: nothing to see but murk drifting off it and a cold flame where its heart was.
-// The body is an invisible husk (it keeps a husk's reach, health and gait, and husks don't burn
-// in daylight). Its true name rides it on a text display, shown while a lens is near.
+// One Murk shade: a cloud of black murk in the shape of a man, and a cold flame where its heart
+// was. The body is an invisible husk (it keeps a husk's reach, health and gait, and husks don't
+// burn in daylight). Over it floats "Murk Shade"; to a player holding the Fen-Glass Lens nearby
+// it shows its true name instead.
 component shade_body(
     true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
 ) {
     <husk name="Murk Shade" max_health={16} speed={1.1} silent
           effects={[effect("invisibility", hidden: true)]}
           tick={15t} on:spawn={puff} on:death={dissolve} on:tick={drift}>
-        <text_display text={<text><aqua>{true_name}</aqua></text>} shown={seen} background={false}/>
+        <text_display text={if seen { <text><aqua>{true_name}</aqua></text> } else { <text><gray>"Murk Shade"</gray></text> }}
+                      background={false}/>
         <drop share="each" chance={0.3}><glowcap/></drop>
     </husk>
 
-    // Whether a player near this shade holds the Fen-Glass Lens: its name shows.
+    // Whether a player near this shade holds the Fen-Glass Lens: its true name shows.
     state seen: bool = false;
 
-    // Every 15 ticks: murk round the body (smoke rises off it on its own, and lasts about as
-    // long) and the soul flame at its chest, which also tells a player where it is in the dark.
-    // Then the lens. (Every few ticks would look denser, but each `particles(shade, ...)` finds
-    // the mob again, and twenty shades at once cost too much: docs/SCRIPT.md, "Text displays".)
+    // Every 15 ticks: the murk round the body and the soul flame at its chest. The density is in
+    // the counts: one `particles` call costs the server the same with 20 as with 3, and calling
+    // more often costs more (docs/SCRIPT.md, "Text displays"). Squid ink is black and hangs about
+    // a second; large smoke rises off it and lingers longer, so the cloud never quite thins out.
+    // Then the lens, and the hunger a husk's blow gives (a shade's touch is cold, not starving).
     fn drift(shade: ref Entity) {
-        particles(shade, "smoke", count: 3, spread: 0.3);
-        particles(shade, "soul_fire_flame", count: 1, spread: 0.05, offset: vec(0.0, 0.4, 0.0));
+        particles(shade, "squid_ink", count: 16, spread: 0.35);
+        particles(shade, "large_smoke", count: 6, spread: 0.3);
+        particles(shade, "soul_fire_flame", count: 3, spread: 0.06, offset: vec(0.0, 0.4, 0.0));
+        party.near(shade, 8).clear_effect("hunger");
         let lens = party.any(near: shade, within: 10, holding: fen_glass);
         if seen != lens {
             seen = lens;
@@ -279,7 +284,10 @@ component shade_body(
         particles(shade, "large_smoke", count: 10);
     }
 
+    // Its name goes with it: a mob's death leaves what rides it standing.
     fn dissolve(shade: ref Entity) {
+        shade.remove_riders();
+        particles(shade, "squid_ink", count: 30, spread: 0.5);
         particles(shade, "soul", count: 12);
         sound(shade, "entity.allay.death", pitch: 0.5);
     }

@@ -353,6 +353,7 @@ there (usually the map). Pass a value with the event rather than calling up into
   element that places `{children}` and loop over its `.children`.
 - **Not every value can be watched**: `player.holds(x)`, `party.near(...)`, `party.any(...)` work in handlers, not in a
   `when` or reactive markup (an error). Watch `party.has(x)` or state instead.
+- **A rider outlives its mob**: call `x.remove_riders()` in the mob's `on:death`.
 - **`hurt` is checked every 5 ticks**: several hits between checks are one event; compare `boss.health` against
   thresholds rather than counting hits.
 

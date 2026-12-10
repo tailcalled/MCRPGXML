@@ -42,8 +42,6 @@ pub const WATCH_TICKS: u32 = 5;
 pub const REGION_TICKS: u32 = 10;
 /// How often entities waiting to be set up (`speed`) are looked for.
 pub const INIT_TICKS: u32 = 20;
-/// How often riders are checked for a vehicle that died or is gone (docs/SCRIPT.md, "Riders").
-pub const RIDER_TICKS: u32 = 10;
 /// Players within this many blocks of a boss see its bar.
 pub const BOSSBAR_RADIUS: u32 = 48;
 
@@ -772,7 +770,6 @@ impl<'a> Compiler<'a> {
 
     /// The polls, per-element watch/death/born/init functions, boss bars and their load lines.
     pub fn entity_runtime(&mut self) {
-        self.riders_poll();
         let names = self.names.clone();
         let mut load = Function::new();
         let any = !self.ents.watched.is_empty()
@@ -811,41 +808,6 @@ impl<'a> Compiler<'a> {
             self.born_fn(&p);
         }
         self.load.extend(&load);
-    }
-
-    /// `sys/ent/riders`: an entity written riding another (tag [`crate::realize::rider_tag`])
-    /// goes when its vehicle has died or is gone: a name over a mob goes with it. A dismounted
-    /// rider stays in the world, and a dying mob keeps its riders until it is removed.
-    fn riders_poll(&mut self) {
-        let any = self
-            .tree
-            .nodes
-            .keys()
-            .any(|p| self.is_entity(p) && self.vehicle_of(p).is_some());
-        if !any {
-            return;
-        }
-        let id = self.names.id("sys/ent/rider");
-        let mut f = Function::new();
-        f.comment("As a rider: it stays while it rides something that hasn't died.");
-        f.cmd(format!(
-            "execute on vehicle {} run {}",
-            cmd::unless_dead_self(),
-            cmd::return_value(1)
-        ));
-        f.cmd(cmd::kill_self());
-        f.cmd(cmd::return_value(0));
-        self.emit_fn(id.clone(), f);
-        let mut poll = Function::new();
-        poll.comment(&format!(
-            "Every {RIDER_TICKS} ticks: riders whose vehicle died or is gone go too."
-        ));
-        poll.cmd(format!(
-            "execute as @e[tag={}] run {}",
-            crate::realize::rider_tag(&self.names.ns),
-            cmd::call(&id.to_string())
-        ));
-        self.timer("sys/ent/riders", RIDER_TICKS, poll);
     }
 
     /// A periodic job ([`super::timers`]) from a function: its comment lines say what it
@@ -1268,6 +1230,11 @@ impl<'a> Compiler<'a> {
             "Every {INIT_TICKS} ticks: entities waiting to be set up."
         ));
         for p in self.ents.init.clone() {
+            // A spawner's or `spawn_near`'s mob is set up as it is born (`born_fn`): it never
+            // waits, so looking for it would only scan for nothing.
+            if self.is_template(&p) {
+                continue;
+            }
             let id = self.init_fn(&p);
             f.cmd(format!(
                 "execute as @e[tag={init},tag={}] run {}",
@@ -1398,9 +1365,12 @@ impl<'a> Compiler<'a> {
             &eids.name,
             &eids.obj,
         ));
+        // Its watch marker's id (the handlers find it by it); not a name riding it, which no
+        // one looks up by id.
         if self.ents.watched.contains(p) {
             f.cmd(format!(
-                "execute on passengers run {}",
+                "execute on passengers if entity @s[tag={}] run {}",
+                self.watch_tag(p),
                 cmd::score_op(
                     "@s",
                     &self.names.frame_obj("eid"),

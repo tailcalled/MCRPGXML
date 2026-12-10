@@ -458,7 +458,10 @@ impl<'a> Compiler<'a> {
                     &format!("@e[tag={}]", names.switch_tag(&sp)),
                     &names.frame_tag("dead"),
                 ));
-                for line in cmd::remove_tagged(&names.switch_tag(&sp)) {
+                for line in cmd::remove_tagged(
+                    &names.switch_tag(&sp),
+                    &crate::realize::rider_tag(&names.ns),
+                ) {
                     f.cmd(line);
                 }
                 // A boss bar of a mob that goes is shown to nobody; the poll shows it again when

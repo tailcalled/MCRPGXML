@@ -866,8 +866,12 @@ impl Sim {
                     args.contains("type=") || args.contains("tag="),
                     "@e without a type or tag: {sel}"
                 );
+                // Not a dying mob: the game's selectors skip a living entity whose health is 0
+                // (minecraft-tech.md §21, "A selector doesn't find a dying mob"); `@s` and `on vehicle` still
+                // reach it. Entities without health (markers, displays) carry 20 here.
                 (0..self.entities.len())
                     .filter(|&e| self.entities[e].1 && !self.unloaded.contains(&e))
+                    .filter(|&e| self.health[e] > 0.0)
                     .filter(|_| self.loading == 0)
                     .map(Who::Entity)
                     .collect()

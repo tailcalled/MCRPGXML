@@ -1553,7 +1553,8 @@ fn an_entity_known_only_at_runtime_is_looked_at_gone_to_and_spawned_by() {
 }
 
 /// A name riding a spawner's invisible mob (docs/SCRIPT.md, "Text displays and riders"): born
-/// with it, hidden until the state shows it, and gone as soon as its mob dies.
+/// with it, hidden until the state shows it, and gone as soon as its mob dies, removed by the
+/// mob's death handler.
 #[test]
 fn a_text_display_rides_its_mob_follows_the_state_and_goes_when_it_dies() {
     let c = build(
@@ -1561,10 +1562,13 @@ fn a_text_display_rides_its_mob_follows_the_state_and_goes_when_it_dies() {
             "state seen: bool = false;
     fn look(shade: ref Entity) {
         seen = party.any(near: shade, within: 10, holding: lens);
+    }
+    fn fade(shade: ref Entity) {
+        shade.remove_riders();
     }",
             "<spawner>
             <husk name=\"Shade\" silent effects={[effect(\"invisibility\", hidden: true)]}
-                  tick={2t} on:tick={look}>
+                  tick={2t} on:tick={look} on:death={fade}>
                 <text_display text=\"Agnes\" shown={seen} background={false}/>
             </husk>
          </spawner>",
@@ -1608,12 +1612,122 @@ fn a_text_display_rides_its_mob_follows_the_state_and_goes_when_it_dies() {
         "{}",
         s.kinds[name].1
     );
-    // It dies: its name goes at once, while it is still dying.
+    // It dies: its handler removes its name, while it is still dying.
     s.health[shade] = 0.0;
-    s.run_ticks(u64::from(super::entities::RIDER_TICKS));
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert!(s.entities[shade].1, "still dying");
     assert!(
         s.all_tagged("m.e.m.map.area.spawner.husk.text_display")
             .is_empty()
+    );
+}
+
+/// Nothing removes a rider on its own (user, 2026-12-10): a mob that dies without a handler
+/// saying so leaves its name standing. What the runtime removes itself (here a reactive
+/// `{% if %}`'s case going) takes its riders along.
+#[test]
+fn a_rider_stays_when_its_mob_dies_and_goes_when_its_case_does() {
+    let c = build(&map(
+        "state calm: bool = false;
+    pub fn lift() { calm = true; }",
+        "{% if !calm %}
+            <spawner respawn={1s}>
+                <husk name=\"H\"><text_display text=\"Agnes\"/></husk>
+                <husk name=\"H\"><text_display text=\"Hob\"/></husk>
+            </spawner>
+        {% endif %}",
+    ));
+    let mut s = loaded(&c);
+    let names = |s: &Sim| s.all_tagged("m.rider").len();
+    s.run_ticks(u64::from(SPAWNER_TICKS));
+    let mobs = s.all_tagged("m.sp.m.map.area.if.case1.spawner");
+    assert_eq!(mobs.len(), 2);
+    assert_eq!(names(&s), 2);
+    // One dies (and is gone 20 ticks later); its name stays where it was.
+    s.health[mobs[0]] = 0.0;
+    s.run_ticks(20);
+    s.entities[mobs[0]].1 = false;
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 3);
+    assert_eq!(
+        names(&s),
+        3,
+        "the dead one's name, and the two of the living"
+    );
+    // The case goes: its mobs go, and their names with them; the dead one's stays.
+    s.call("m:m/lift", None);
+    assert!(s.all_tagged("m.sp.m.map.area.if.case1.spawner").is_empty());
+    assert_eq!(names(&s), 1);
+}
+
+/// `party.near(x, r).clear_effect(id)`: the hunger a husk's blow gave goes off the players
+/// near it, from its own handler (the Lamplighter's shades).
+#[test]
+fn clear_effect_takes_one_effect_off_the_players_near() {
+    let c = build(&map(
+        "fn drift(m: ref Entity) { party.near(m, 8).clear_effect(\"hunger\"); }",
+        "<spawner><husk name=\"H\" tick={5t} on:tick={drift}/></spawner>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let all: String = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("at @s run effect clear @a[distance=..8] minecraft:hunger"),
+        "{all}"
+    );
+    let mut s = loaded(&c);
+    s.run_ticks(u64::from(SPAWNER_TICKS) + 10);
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("effect clear @a[distance=..8] minecraft:hunger")),
+        "{:?}",
+        s.log
+    );
+}
+
+/// `@e` doesn't find a dying mob (health 0), as in the game (minecraft-tech.md §21), while its
+/// watch marker's `on vehicle` still reaches it: its death handler plays where it fell, but a
+/// function naming it through a selector finds nothing.
+#[test]
+fn a_dying_mob_is_not_found_by_a_selector_but_its_handler_reaches_it() {
+    let c = build(&map(
+        "state fell: int = 0;
+    pub fn poke() { particles(still, \"flame\", count: 2); }
+    fn died(m: ref Entity) {
+        fell += 1;
+        particles(m, \"soul\", count: 4);
+    }",
+        "<zombie name=\"Watched\" on:death={died}/>
+         <zombie ref=\"still\" name=\"Still\"/>",
+    ));
+    let mut s = loaded(&c);
+    let watched = s
+        .tagged("m.e.m.map.area.zombie")
+        .expect("the watched zombie");
+    let still = s.tagged("m.e.m.map.area.still").expect("the other zombie");
+    let lines = |s: &Sim, what: &str| s.log.iter().filter(|l| l.contains(what)).count();
+    s.call("m:m/poke", None);
+    assert_eq!(lines(&s, "particle minecraft:flame"), 1, "found alive");
+    // Both die; both stay in the world for a while.
+    s.health[watched] = 0.0;
+    s.health[still] = 0.0;
+    s.call("m:m/poke", None);
+    assert_eq!(
+        lines(&s, "particle minecraft:flame"),
+        1,
+        "a dying mob isn't found"
+    );
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "fell"), Some(1), "its death was noticed");
+    assert_eq!(
+        lines(&s, "particle minecraft:soul"),
+        1,
+        "its handler reached it: {:?}",
+        s.log
     );
 }
 

@@ -625,16 +625,17 @@ component pip() {
   `Profession`), `effects={[effect("speed")]}`, `tick={1s}`, equipment as slot children (`<iron_sword
   slot="mainhand"/>`), `<drop share>`, `<trade>`: `rmlc api`.
 - In code: `boss.health`, `boss.alive`, `boss.wake()`, `boss.teleport_to(x)`, `boss.look_at(x)`, `boss.effect(...)`,
-  `boss.set_max_health(n)`, `boss.show_name(text)`.
+  `boss.set_max_health(n)`, `boss.show_name(text)`, `boss.remove_riders()`.
 - `<spawner respawn={30s} leash={16} trigger="near">` holds one entity element per mob (a slot); a dead mob is made
   again in its slot after `respawn`. There is no `count`: write several children or a `{% for %}`.
 - **Floating text** is a `<text_display>`: `text` (styled text), `billboard` (a `Billboard`: `center`, the default,
   faces whoever looks), `background={false}` (no plate), `see_through` (shows through blocks), `scale`, `shown`.
   These are a text display's only; its text and the rest follow the state like any entity's settings
   (`shown={seen}`).
-- **An entity among an entity's children rides it**: it moves with it and goes when it dies (or is removed). Only a
-  `<text_display>` can ride yet, and a rider takes no handlers: `<husk><text_display text="Agnes" shown={seen}/></husk>`
-  names a mob that is invisible (whose own name the game hides).
+- **An entity among an entity's children rides it**: it moves with it. Only a `<text_display>` can ride yet, and a
+  rider takes no handlers: `<husk on:death={fade}><text_display text="Agnes" shown={seen}/></husk>` names a mob that
+  is invisible (whose own name the game hides). A mob that dies leaves its riders standing: `fn fade(m: ref Entity) {
+  m.remove_riders(); }`. A reactive `{% if %}` or spawner that removes the mob removes them too.
 - `spawn_near(here, <zombie/>)` makes an entity at runtime (it fires `spawn`).
 - An entity that a spawner or `spawn_near` makes many of can be named only in its own handlers (through the handler's
   element param).

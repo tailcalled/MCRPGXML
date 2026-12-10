@@ -177,7 +177,7 @@ impl<'a> Compiler<'a> {
             &format!("@e[tag={tag}]"),
             &self.names.frame_tag("dead"),
         ));
-        for line in cmd::remove_tagged(&tag) {
+        for line in cmd::remove_tagged(&tag, &crate::realize::rider_tag(&self.names.ns)) {
             f.cmd(line);
         }
         f.cmd(cmd::return_value(1));
@@ -663,7 +663,7 @@ impl Compiler<'_> {
                     k + 1
                 ));
                 g.cmd(cmd::tag_add(&format!("@e[tag={tag}]"), &dead));
-                for l in cmd::remove_tagged(&tag) {
+                for l in cmd::remove_tagged(&tag, &crate::realize::rider_tag(&self.names.ns)) {
                     g.cmd(l);
                 }
                 g.cmd(cmd::return_value(1));

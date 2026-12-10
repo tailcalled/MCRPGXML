@@ -357,8 +357,9 @@ native vanilla entity(name: text? = none, max_health: int? = none,
                       // `scale` sizes it. Only a text display takes these.
                       text: text? = none, billboard: Billboard = Billboard.center,
                       background: bool = true, see_through: bool = false, shown: bool = true,
-                      // An entity among the children rides it: it moves with it and goes when it
-                      // dies (only a `<text_display>` can ride yet).
+                      // An entity among the children rides it: it moves with it (only a
+                      // `<text_display>` can ride yet); its death leaves it standing:
+                      // `remove_riders()` in `on:death`.
                       children: [Drop | Trade | Entity] = []) -> Entity;
 
 // ===================== Script built-ins =====================
@@ -441,6 +442,8 @@ native fn Party.near(at: ref Element, within: int) -> Party;
 native fn Party.inside(place: ref Element) -> Party;
 // An effect on every player (of the party): `party.effect("night_vision", duration: 30s)`.
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
+// Takes an effect off every player (of the party): `party.near(shade, 8).clear_effect("hunger")`.
+native fn Party.clear_effect(id: EffectType);
 native fn Party.size() -> int;   // how many players: everyone online, or those `near`
 // One online player, chosen when it is used (a `let` of it chooses once).
 native fn Party.random() -> Player;
@@ -477,6 +480,10 @@ native fn Entity.wake();
 native fn Entity.show_name(name: text);
 native fn Entity.effect(id: EffectType, level: int = 0, duration: duration? = none);
 native fn Entity.set_max_health(health: int);   // and heals it to full (1..1024)
+// Removes what rides it (the entities among its children). A mob that dies or is removed by
+// anything but the map's own `{% if %}`s and spawners leaves them standing, so a mob with a
+// name riding it removes the name in its `on:death` handler.
+native fn Entity.remove_riders();
 // Its health now, rounded down (0 if it isn't loaded); whether it hasn't died.
 native let Entity.health: int;
 native let Entity.alive: bool;

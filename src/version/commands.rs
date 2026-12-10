@@ -239,10 +239,14 @@ pub fn summon(e: &crate::world::Entity) -> String {
 /// Removes every entity (of any type, anywhere) carrying `tag`, out of sight: `kill` is a
 /// death (death puff, loot such as a cat's string) [SERVER: the reactive probe's log shows
 /// "Probe Wolf was killed"], so they are first moved 1000 blocks down, below the world, where
-/// the puff can't be seen and the drops fall out of the world (UNVERIFIED in a client).
-pub fn remove_tagged(tag: &str) -> [String; 2] {
+/// the puff can't be seen and the drops fall out of the world (UNVERIFIED in a client). What
+/// rides them as written (`rider`, the tag of riders: a name over a mob) goes with them: `kill`
+/// of a vehicle leaves its riders standing. The `tp` takes them along [JAR
+/// `Entity.teleportPassengers`] and they are removed down there; a player riding one is not.
+pub fn remove_tagged(tag: &str, rider: &str) -> [String; 3] {
     [
         format!("execute as @e[tag={tag}] at @s run tp @s ~ ~-1000 ~"),
+        format!("execute as @e[tag={tag}] on passengers if entity @s[tag={rider}] run kill @s"),
         format!("kill @e[tag={tag}]"),
     ]
 }
@@ -357,13 +361,6 @@ pub fn unless_storage(storage: &str, path: &str) -> String {
 }
 
 /// Removes the executing entity.
-/// The `execute` test that `@s` hasn't died: anything but a living entity whose health is 0
-/// (a dying mob stays in the world for 20 ticks [JAR `LivingEntity.tickDeath`], with `Health`
-/// 0 [SERVER, minecraft-tech.md §21]); an entity without health passes.
-pub fn unless_dead_self() -> String {
-    "unless data entity @s {Health:0.0f}".into()
-}
-
 pub fn kill_self() -> String {
     "kill @s".into()
 }
@@ -848,7 +845,13 @@ pub fn speed_remove_self(id: &str) -> String {
 
 /// Takes effect `id` off the executor (only that one).
 pub fn effect_clear_self(id: &str) -> String {
-    format!("effect clear @s {id}")
+    effect_clear("@s", id)
+}
+
+/// Takes effect `id` off `targets` (only that one) [JAR `EffectCommands`: `clear [<targets>]
+/// [<effect>]`].
+pub fn effect_clear(targets: &str, id: &str) -> String {
+    format!("effect clear {targets} {id}")
 }
 
 /// Changes the executor's speed by a factor given in hundredths (100: unchanged): an
@@ -1599,6 +1602,27 @@ pub fn said_by_self(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a removal takes along: the riders written on what it removes, not a player riding.
+    #[test]
+    fn removing_tagged_entities_takes_their_riders_and_clearing_names_one_effect() {
+        assert_eq!(
+            remove_tagged("ns.sw", "ns.rider"),
+            [
+                "execute as @e[tag=ns.sw] at @s run tp @s ~ ~-1000 ~",
+                "execute as @e[tag=ns.sw] on passengers if entity @s[tag=ns.rider] run kill @s",
+                "kill @e[tag=ns.sw]",
+            ]
+        );
+        assert_eq!(
+            effect_clear("@a[distance=..8]", "minecraft:hunger"),
+            "effect clear @a[distance=..8] minecraft:hunger"
+        );
+        assert_eq!(
+            effect_clear_self("minecraft:speed"),
+            "effect clear @s minecraft:speed"
+        );
+    }
 
     #[test]
     fn stand_lines_lift_onto_low_blocks_as_realize_does() {
