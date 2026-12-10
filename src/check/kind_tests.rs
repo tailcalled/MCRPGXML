@@ -363,23 +363,76 @@ fn a_built_in_event_handler_s_element_fits_what_fires_it() {
 }
 
 #[test]
-fn an_elements_own_event_as_a_member_or_a_bubble_is_an_error() {
-    // User, 2026-12-07: they would never run.
-    one_error(
+fn a_member_hears_the_built_in_events_of_its_markup() {
+    // One dispatcher (docs/proposals/one-event-dispatcher.md): a member hears the elements of
+    // its markup; `bubble` passes their events on.
+    no_errors(
         "component m() {\n    <map title=\"m\"><area><zombie on:talk={f}/></area></map>\n    fn f() { }\n    on talk { }\n}",
+    );
+    no_errors(
+        "component m() {\n    <map title=\"m\"><area><lever/></area></map>\n    on use(l: ref Prop) { }\n}",
+    );
+    no_errors(
+        "component bank() -> Region {\n    <area><lever/></area>\n    bubble use;\n}\ncomponent m() {\n    <map title=\"m\"><bank/></map>\n    on use(l: ref Region) { }\n}",
+    );
+    // The element param fits every element the event can come from.
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><lever/><zombie/></area></map>\n    on use(l: ref Prop) { }\n}",
         &[
-            "`on talk` as a member never runs",
-            "runs only what is bound there: `<lever on:talk={f}/>`",
+            "`on use` doesn't take these params",
+            "the element that fired it (here a `ref Prop | ref Entity`)",
+        ],
+    );
+    // A right-click on a place counts only where bound there: nothing here sends `use`.
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><area/></area></map>\n    on use { }\n}",
+        &[
+            "no `use` event can arrive at the markup of `m`",
+            "nothing in its markup sends `use`",
+        ],
+    );
+    no_errors(
+        "component m() {\n    <map title=\"m\"><area on:use={f}><area/></area></map>\n    fn f() { }\n    on use(a: ref Region) { }\n}",
+    );
+    // Without `bubble use;` a placed component's insides don't reach the member: its root
+    // (here an area, a place) does only as itself.
+    one_error(
+        "component bank() -> Region {\n    <area><lever/></area>\n}\ncomponent m() {\n    <map title=\"m\"><bank/></map>\n    on use { }\n}",
+        &["no `use` event can arrive at the markup of `m`"],
+    );
+    // A component rooted in a villager: its own member hears the villager's talk.
+    no_errors(
+        "component npc() -> Entity {\n    <villager ai={false} invulnerable/>\n    on talk(v: ref Entity) { }\n}\ncomponent m() {\n    <map title=\"m\"><area><npc/></area></map>\n}",
+    );
+    one_error(
+        "component m() {\n    <map title=\"m\"><area><lever/></area></map>\n    on hurt { }\n}",
+        &[
+            "no `hurt` event can arrive at the markup of `m`",
+            "events of entities",
         ],
     );
     one_error(
-        "component m() {\n    <map title=\"m\"><area><lever on:use={f}/></area></map>\n    fn f() { }\n    bubble use;\n}",
-        &["`bubble use` does nothing"],
+        "component m() {\n    <map title=\"m\"><area><area/></area></map>\n    bubble use;\n}",
+        &["`bubble use`: no `use` event can arrive from inside `m`"],
     );
+}
+
+#[test]
+fn a_custom_event_may_have_a_built_in_name_and_handlers_fit_both() {
     // A component that sends `talk` itself (`emit talk;`) reaches the member like any custom
-    // event (the compiled pack calls it from the emit).
-    no_errors(
-        "component inner() -> Prop {\n    <lever on:use={go}/>\n    fn go() { emit talk; }\n}\ncomponent m() {\n    <map title=\"m\"><area><inner/></area></map>\n    on talk { }\n    bubble talk;\n}",
+    // event, as does the villager's own `talk`.
+    let src = |params: &str, emit: &str| {
+        format!(
+            "component inner() -> Prop {{\n    <lever on:use={{go}}/>\n    fn go() {{ emit talk{emit}; }}\n}}\ncomponent m() {{\n    <map title=\"m\"><area><inner/><villager ai={{false}} invulnerable/></area></map>\n    on talk{params} {{ }}\n}}"
+        )
+    };
+    no_errors(&src("", ""));
+    no_errors(&src("(x: ref Prop | ref Entity)", ""));
+    no_errors(&src("(x: ref Prop | ref Entity)", "(3)"));
+    // The villager's `talk` sends no value.
+    one_error(
+        &src("(x: ref Prop | ref Entity, n: int)", "(3)"),
+        &["`on talk` doesn't take these params"],
     );
 }
 

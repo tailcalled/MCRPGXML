@@ -315,6 +315,11 @@ pub struct Instance {
     /// For a component instance: its source has an `emit`, so where it was placed matters (the id
     /// of an item's instance says it).
     pub emits: bool,
+    /// For a component instance: the events of its component's `on` members, each with whether
+    /// it is `static`, in member order.
+    pub ons: Vec<(String, bool)>,
+    /// For a component instance: the events its component passes on with `bubble`.
+    pub bubbles: Vec<String>,
 }
 
 impl Instance {

@@ -1,6 +1,6 @@
 # Proposal: one dispatcher for built-in and custom events (2026-12-08)
 
-Status: **accepted** (user, 2026-12-08). To implement after batch A of the reference review (both touch the event checker).
+Status: **accepted** (user, 2026-12-08); **applied** 2026-12-10 (LANGUAGE.md decision log, "one dispatcher", with what was decided while applying it).
 
 ## Why
 

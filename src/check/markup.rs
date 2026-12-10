@@ -20,7 +20,7 @@ use super::places::{self, Ctx, Elem, Sink};
 use super::suggest;
 use super::types::*;
 use super::{AttrTarget, Checker, ElementInfo, TagTarget};
-use crate::syntax::ast::{self, AttrValue, Item, Node, Registry};
+use crate::syntax::ast::{self, AttrValue, Item, Node, NodeId, Registry};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
@@ -30,7 +30,7 @@ const TEXT_DISPLAY: &str = "text_display";
 const TEXT_DISPLAY_PARAMS: [&str; 5] = ["text", "billboard", "background", "see_through", "shown"];
 
 /// The registry a vanilla tag can come from, and the kind its elements have.
-fn registry_kind(r: Registry) -> (RegistryKind, &'static str) {
+pub fn registry_kind(r: Registry) -> (RegistryKind, &'static str) {
     match r {
         Registry::Block => (RegistryKind::Block, "Prop"),
         Registry::Item => (RegistryKind::Item, "Item"),
@@ -91,22 +91,41 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// The components placed in `nodes` as their writer wrote them (children, slots,
-    /// templates; not what those components' own markup places): a custom event one of them
-    /// sends passes every element around it in that markup.
-    fn placed_inside(&self, file: FileId, nodes: &[Node]) -> Vec<CompId> {
+    /// The elements written inside an element, in the same markup: its children (through
+    /// `{% for %}`, `{% if %}`, `{% pick %}`) and the elements given as attribute values
+    /// (`post={<lamppost/>}`), and theirs. An event fired at one of them goes out through the
+    /// element around them (LANGUAGE.md §9).
+    fn written_inside<'e>(nodes: &'e [Node], attrs: &'e [ast::Attr]) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut stack: Vec<&Node> = nodes.iter().collect();
-        while let Some(n) = stack.pop() {
+        let mut values: Vec<&ast::Element> = Vec::new();
+        let given = |attrs: &'e [ast::Attr], values: &mut Vec<&'e ast::Element>| {
+            for a in attrs {
+                if let AttrValue::Expr(x) = &a.value {
+                    super::flow::walk(x, &mut |e| {
+                        if let ast::ExprKind::Element(el) = &e.kind {
+                            values.push(el);
+                        }
+                    });
+                }
+            }
+        };
+        given(attrs, &mut values);
+        loop {
+            if let Some(el) = values.pop() {
+                out.push(el.id);
+                stack.extend(&el.children);
+                given(&el.attrs, &mut values);
+                continue;
+            }
+            let Some(n) = stack.pop() else {
+                break;
+            };
             match n {
                 Node::Element(e) => {
-                    if let Some(info) = self.tables[file.0 as usize].elements.get(&e.id)
-                        && let TagTarget::Component(c) = info.target
-                        && !out.contains(&c)
-                    {
-                        out.push(c);
-                    }
+                    out.push(e.id);
                     stack.extend(&e.children);
+                    given(&e.attrs, &mut values);
                 }
                 Node::For(f) => stack.extend(&f.body),
                 Node::If(i) => {
@@ -124,6 +143,7 @@ impl<'a> Checker<'a> {
             }
         }
         out.sort();
+        out.dedup();
         out
     }
 
@@ -1862,8 +1882,9 @@ impl<'a> Checker<'a> {
                 event_span: a.name.span,
                 func,
                 element: info.clone(),
+                node: el.id,
                 tag: el.name.text(),
-                inside: self.placed_inside(file, &el.children),
+                inside: Self::written_inside(&el.children, &el.attrs),
             });
             return;
         }

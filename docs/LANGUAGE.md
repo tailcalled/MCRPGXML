@@ -656,6 +656,14 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   through that markup.
 - **Events arriving from inside stop at the component boundary** unless it says `bubble name;`.
   The wayshrine's `lit` reaches the Mirefen; `bubble lit;` passes it on to the map.
+- **Built-in events go the same way** (user, 2026-12-08): a lever's `use` goes up through the markup of
+  the component it is written in, past each `on:use` there, to that component's `on use` members, and
+  out only with `bubble use;`. A member is a handler on the component's root: it hears the root's own
+  events (`on talk` in an NPC component rooted in a villager) and those of every element of its markup,
+  except a click on a place (an area, a building, a floor, a room), noticed only where bound on it.
+  The root's own event is also the event of the component's placement (`<npc on:talk={f}/>`). A handler
+  may take the element the event comes from first: `on use(lever: ref Prop) { if lever == red { ... } }`.
+  Nothing catches an event; the component boundary stops it.
 - **Slotted children belong to their author**: events from elements passed in as children bubble
   through the component that wrote them, not the one hosting the slot.
 - **Blocks with a state of their own**: a lever has `powered`; a door, a trapdoor and a fence gate have `open`.
@@ -1572,6 +1580,18 @@ as biomes of the map's datapack (registry content: singleplayer warns about expe
 map without fog has none. No resource pack.
 - Decided here: 8 steps each; `dark` sets the sky and its fog, never the fog's distances; the areas inside a foggy area share
   its fog unless they set their own; a constant outside 0..1 is an error, a value that follows the state is clamped.
+
+2026-12-08, **one dispatcher for built-in and custom events** (user; **applied** 2026-12-10,
+docs/proposals/one-event-dispatcher.md, docs/reference.md §11.2/§11.7, docs/SCRIPT.md "Events"): built-in events bubble
+like custom ones, to the component's `on` members and out only with `bubble`; a member is a handler on the component's
+root; a handler may take the firing element first; nothing catches an event; custom events may use built-in names;
+bindings take a function.
+- Decided while applying it: an element's own event is also the event of each component it is the root of, so a binding on
+  the placement (`<npc on:talk={f}/>`) still hears it and it goes on from there without `bubble`; an element sends a
+  built-in event when something listens (a binding on it, or a member it reaches), and the bindings around it then hear
+  it; a member doesn't make a place (area, building, floor, room) send a right-click, which needs a click box over the
+  whole place: only a binding on the place does; an item's `use` leaves the item only with `bubble use;` (it is used in a
+  hand, not where it was placed); a member of a custom event may take the element first too.
 
 2026-12-10, **block fields only on the block itself** (user; **applied**): `locked`, `open` and `powered` in code work
 only on a `ref` or `#id` naming the vanilla block itself. Through a component they are an error, even when its root is

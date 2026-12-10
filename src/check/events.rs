@@ -1,17 +1,30 @@
 //! Events and placement: what each `on`, `bubble` and `on:x={f}` can receive, and `#id`s in
 //! components placed more than once, and every `#id` a world uses being placed in that world.
 //!
-//! Which events can arrive at a component's markup (LANGUAGE.md §9): an explicit `emit` leaves
-//! its component and arrives at the element where it was placed; events from inside a
-//! component stop at its boundary unless it says `bubble name;`. So the custom events a placed
-//! `<d>` sends into its parent's markup are d's own `emit`s plus those it bubbles (if they can
-//! arrive inside d). Slotted children belong to whoever wrote them, which the markup tables
-//! already record (an element's owner is the component whose source it is written in).
-//! Built-in events (`talk`, `use`, ...) can come from any element; `start` is broadcast.
+//! Every event takes one way out (LANGUAGE.md §9, docs/reference.md §11.7): from the element
+//! it fires at, up through the markup of the component that element is written in, past each
+//! `on:x={f}` there, to that component's `on x` members; it leaves the component only with
+//! `bubble x;`, and goes on from the component's own placement. Nothing stops it before the
+//! boundary. Where it fires:
+//! - a custom `emit` fires at the element where its component was placed;
+//! - a built-in event (`talk`, `use`, ...) fires at the element it happened to. That is also the
+//!   event of each component the element is the root of (`on talk` in an NPC component whose
+//!   root is the villager): their members hear it, and it goes on from the outermost one's
+//!   placement. An item is used in a hand, not where it was placed: its `use` leaves the item
+//!   only with `bubble use;`.
+//!
+//! An element sends a built-in event when something listens to it: a binding on it, or an `on`
+//! member its event reaches (a member listens to every element of its markup). So the custom
+//! events a placed `<d>` sends into its parent's markup are d's own `emit`s plus what it
+//! bubbles (if it can arrive inside d), and the built-in events that arrive at a component's
+//! members come from every element of its markup that sends them, and from the components
+//! placed in it that bubble them. Slotted children belong to whoever wrote them, which the
+//! markup tables already record (an element's owner is the component whose source it is
+//! written in). `start` and `join` are broadcast.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::env::{Origin, ParamSig};
+use super::env::{Env, Origin, ParamSig};
 use super::suggest;
 use super::types::*;
 use super::{Checker, ElementInfo, Handler, TagTarget};
@@ -26,6 +39,9 @@ pub const ELEMENT_EVENTS: [&str; 9] = [
 /// Broadcast to every component with an `on start` (once per world), or an `on join` (as a
 /// player joining the map: their first join, `first` true, and each time they come back).
 pub const BROADCAST_EVENTS: [&str; 2] = ["start", "join"];
+
+/// How deep the checks follow components' roots (a component rooted in a component...).
+const MAX_ROOTS: usize = 64;
 
 /// The values a built-in event sends after the element it happened to, in order (user,
 /// 2026-11-29): `hurt(by: ref Entity?, amount: real)`, `death(by: ref Entity?)`. `by` is whoever
@@ -88,8 +104,68 @@ fn builtin_why(event: &str) -> Option<&'static str> {
     })
 }
 
-fn is_builtin_event(e: &str) -> bool {
-    ELEMENT_EVENTS.contains(&e) || BROADCAST_EVENTS.contains(&e)
+/// What an element is to its own built-in events.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Firer {
+    /// A `<pickup>`: taking it is its `use` and its `pickup`.
+    Pickup,
+    /// An item: it is used in a player's hand (an item component's root item).
+    Item,
+    /// Anything else: what its kinds send.
+    World,
+}
+
+/// Whether an element sends built-in element event `event` itself (not passed on from
+/// inside it): a `<pickup>` its `use` and `pickup`, an item its `use`, anything else what its
+/// kinds send ([`builtin_senders`]). `unknown`: whether an element of an unknown type, or a
+/// plain `Element`, may send any (the checker's leniency; the runtime says no).
+pub fn sends_own(env: &Env, firer: Firer, t: &Ty, event: &str, unknown: bool) -> bool {
+    match firer {
+        Firer::Pickup => event == "pickup" || event == "use",
+        Firer::Item => event == "use",
+        Firer::World => event != "pickup" && kinds_send(env, t, event, unknown),
+    }
+}
+
+/// Kinds whose right-click (`use`, `talk`) is noticed only where it is bound on them: an `on`
+/// member doesn't make them send it, since a click box over a whole place would catch every
+/// click inside it.
+const BOUND_CLICKS_ONLY: [&str; 4] = ["Region", "Building", "Floor", "Room"];
+
+/// Whether an element sends built-in `event` because an `on` member hears it (not because it
+/// is bound on the element): what it sends ([`sends_own`]), except a right-click on a place
+/// ([`BOUND_CLICKS_ONLY`]).
+pub fn sends_unbound(env: &Env, firer: Firer, t: &Ty, event: &str, unknown: bool) -> bool {
+    let place = || {
+        let alts = t.alternatives();
+        !alts.is_empty()
+            && alts.iter().all(|a| {
+                matches!(a, Ty::Elem(e) if BOUND_CLICKS_ONLY.iter().any(|k| {
+                    env.kind_id(k).is_some_and(|k| env.kind_tree.is_sub(e.kind, k))
+                }))
+            })
+    };
+    sends_own(env, firer, t, event, unknown)
+        && !(firer == Firer::World && (event == "use" || event == "talk") && place())
+}
+
+/// Whether an element of type `t` may send built-in element event `event` by its kinds.
+fn kinds_send(env: &Env, t: &Ty, event: &str, unknown: bool) -> bool {
+    let alts = t.alternatives();
+    let generic = env.kind_id("Element");
+    let any = alts.is_empty()
+        || alts.iter().any(|a| match a {
+            Ty::Elem(e) => Some(e.kind) == generic,
+            _ => true,
+        });
+    if any {
+        return unknown && ELEMENT_EVENTS.contains(&event);
+    }
+    alts.iter().any(|a| {
+        matches!(a, Ty::Elem(e) if builtin_senders(event).iter().any(|k| {
+            env.kind_id(k).is_some_and(|k| env.kind_tree.is_sub(e.kind, k))
+        }))
+    })
 }
 
 /// An `on:x={f}` binding waiting for every `emit` to be known.
@@ -102,45 +178,249 @@ pub(super) struct PendingHandler {
     pub event_span: Span,
     pub func: FnRef,
     pub element: ElementInfo,
+    /// The element it is bound on.
+    pub node: NodeId,
     pub tag: String,
-    /// The components written inside the element: their custom events pass it on their way
-    /// out (LANGUAGE.md, `emit`), so it may bind them too.
-    pub inside: Vec<CompId>,
+    /// The elements written inside the element, in the same markup (children, slots, values
+    /// given to it): their events pass it on their way out (LANGUAGE.md, `emit`), so it may
+    /// bind them too.
+    pub inside: Vec<NodeId>,
 }
 
-/// Custom events and the argument types of each place that sends them.
-type Events = BTreeMap<String, Vec<(Vec<Ty>, Span)>>;
+/// One way an event arrives at a handler: the element it comes from as the handler's markup
+/// sees it (a `ref`), the values it carries, where it is sent (an `emit`, or the `bubble`
+/// passing a built-in event on), and whether it is a built-in event passed on.
+#[derive(Clone, Debug)]
+struct Send {
+    from: Ty,
+    args: Vec<Ty>,
+    at: Span,
+    builtin: bool,
+}
+
+/// The events a placed component sends to its parent's markup: for each, the values, where
+/// it is sent, and whether it is a built-in event passed on with `bubble`.
+type Sent = BTreeMap<String, Vec<(Vec<Ty>, Span, bool)>>;
+/// The events that arrive at a component's markup from the components placed in it.
+type Arriving = BTreeMap<String, Vec<Send>>;
+
+/// What the event checks read about the markup, collected once.
+#[derive(Default)]
+struct Markups {
+    /// Each component's elements, in file and node order.
+    owned: BTreeMap<CompId, Vec<(FileId, NodeId, ElementInfo)>>,
+    /// The events bound on each element (`<lever on:use={f}/>`).
+    bound: BTreeSet<(FileId, NodeId, String)>,
+}
 
 impl<'a> Checker<'a> {
-    /// The custom events that can arrive at `c`'s markup, from the components placed in it.
+    fn markups(&self) -> Markups {
+        let mut m = Markups::default();
+        for (i, t) in self.tables.iter().enumerate() {
+            let file = FileId(i as u32);
+            for (node, info) in &t.elements {
+                m.owned
+                    .entry(info.owner)
+                    .or_default()
+                    .push((file, *node, info.clone()));
+            }
+        }
+        for h in &self.pending_handlers {
+            m.bound.insert((h.file, h.node, h.event.clone()));
+        }
+        m
+    }
+
+    /// The root elements of component `c`'s markup: one, or one per branch of a root
+    /// `{% if %}`.
+    fn markup_roots(&self, c: CompId) -> Vec<(FileId, NodeId)> {
+        fn roots(n: &Node, out: &mut Vec<NodeId>) {
+            match n {
+                Node::Element(e) => out.push(e.id),
+                Node::If(i) => {
+                    for body in i.branches.iter().map(|(_, b)| b).chain(&i.else_body) {
+                        if let Some(n) = body
+                            .iter()
+                            .find(|n| matches!(n, Node::Element(_) | Node::If(_)))
+                        {
+                            roots(n, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some((file, decl)) = self.comp_decl(c) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(m) = &decl.markup {
+            roots(m, &mut out);
+        }
+        out.into_iter().map(|n| (file, n)).collect()
+    }
+
+    fn element_info(&self, file: FileId, node: NodeId) -> Option<&ElementInfo> {
+        self.tables.get(file.0 as usize)?.elements.get(&node)
+    }
+
+    /// What an element is to its own built-in events; a component instance is what its root is.
+    fn firer(&self, info: &ElementInfo) -> Firer {
+        let mut at = info.clone();
+        for _ in 0..MAX_ROOTS {
+            match at.target {
+                TagTarget::Native(n)
+                    if self.env.comp(n).origin == Origin::Native
+                        && self.env.comp(n).name == "pickup" =>
+                {
+                    return Firer::Pickup;
+                }
+                TagTarget::Component(d) => {
+                    match self
+                        .markup_roots(d)
+                        .first()
+                        .and_then(|(f, n)| self.element_info(*f, *n))
+                    {
+                        Some(i) => at = i.clone(),
+                        None => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        if self.env.is_kind(&at.ty, "Item") {
+            Firer::Item
+        } else {
+            Firer::World
+        }
+    }
+
+    /// The elements of `c`'s markup whose own built-in `event` reaches `c`'s `on event`
+    /// members (or its `bubble event;`), as `ref` types: every element that sends it, since a
+    /// member listens to them all ([`sends_unbound`]), and those bound on that send it anyway;
+    /// an item only as `c`'s root (an item placed in the markup is used in a hand: its `use`
+    /// leaves it only with `bubble use;`).
+    fn own_sources(&self, m: &Markups, c: CompId, event: &str) -> Vec<Ty> {
+        let roots = self.markup_roots(c);
+        let mut out = Vec::new();
+        for (file, node, info) in m.owned.get(&c).into_iter().flatten() {
+            let group = matches!(info.target, TagTarget::Native(n) if self.is_transparent(n));
+            if group || info.target == TagTarget::Error {
+                continue;
+            }
+            let firer = self.firer(info);
+            let sends = match firer {
+                Firer::Item => event == "use" && roots.contains(&(*file, *node)),
+                _ => {
+                    sends_unbound(&self.env, firer, &info.ty, event, true)
+                        || (self.listens_own(m, (*file, *node), info, event).0
+                            && sends_own(&self.env, firer, &info.ty, event, true))
+                }
+            };
+            let t = with_refs(&info.ty, true);
+            if sends && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// Whether an element written inside a binding of built-in `event` sends it, so the
+    /// binding hears it: a binding makes only its own element send, but the event of one that
+    /// sends goes out past every binding around it. An element of `c`'s markup sends when
+    /// something listens: a binding on it, or on what it is the root of ([`sends_own`]); an
+    /// `on event` member of a component it is the root of, or of `c`, or `c` passes it on,
+    /// perhaps to a member further out ([`sends_unbound`]). A `<pickup>` always does; an item
+    /// doesn't (it is used in a hand).
+    fn fires_inside(
+        &self,
+        m: &Markups,
+        c: CompId,
+        (file, node): (FileId, NodeId),
+        info: &ElementInfo,
+        event: &str,
+    ) -> bool {
+        let firer = self.firer(info);
+        match firer {
+            Firer::Item => false,
+            Firer::Pickup => sends_own(&self.env, firer, &info.ty, event, true),
+            Firer::World => {
+                let comp = self.env.comp(c);
+                let (bound, member) = self.listens_own(m, (file, node), info, event);
+                let heard = member
+                    || comp.ons.iter().any(|o| o.event == event)
+                    || comp.bubbles.iter().any(|(b, _)| b == event);
+                (bound && sends_own(&self.env, firer, &info.ty, event, true))
+                    || (heard && sends_unbound(&self.env, firer, &info.ty, event, true))
+            }
+        }
+    }
+
+    /// What listens to an element's own built-in event: (a binding on it or on the root of a
+    /// component it is an instance of, down through roots; an `on` member of such a
+    /// component).
+    fn listens_own(
+        &self,
+        m: &Markups,
+        (file, node): (FileId, NodeId),
+        info: &ElementInfo,
+        event: &str,
+    ) -> (bool, bool) {
+        let (mut bound, mut member) = (false, false);
+        let mut todo = vec![(file, node, info.clone())];
+        for _ in 0..MAX_ROOTS {
+            let Some((file, node, info)) = todo.pop() else {
+                break;
+            };
+            bound |= m.bound.contains(&(file, node, event.to_string()));
+            let TagTarget::Component(d) = info.target else {
+                continue;
+            };
+            member |= self.env.comp(d).ons.iter().any(|o| o.event == event);
+            for (f, n) in self.markup_roots(d) {
+                if let Some(i) = self.element_info(f, n) {
+                    todo.push((f, n, i.clone()));
+                }
+            }
+        }
+        (bound, member)
+    }
+
+    /// The events that arrive at `c`'s markup from the components placed in it.
     fn arriving(
         &self,
+        m: &Markups,
         c: CompId,
-        memo: &mut BTreeMap<CompId, Events>,
+        memo: &mut BTreeMap<CompId, Arriving>,
         visiting: &mut BTreeSet<CompId>,
-    ) -> Events {
+    ) -> Arriving {
         if let Some(e) = memo.get(&c) {
             return e.clone();
         }
         if !visiting.insert(c) {
-            return Events::new();
+            return Arriving::new();
         }
-        let mut out = Events::new();
-        let placed: Vec<CompId> = self
-            .tables
-            .iter()
-            .flat_map(|t| t.elements.values())
-            .filter(|i| i.owner == c)
-            .filter_map(|i| match i.target {
-                TagTarget::Component(d) => Some(d),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        for d in placed {
-            for (ev, sends) in self.sent_out(d, memo, visiting) {
-                out.entry(ev).or_default().extend(sends);
+        let mut placed: Vec<(CompId, Ty)> = Vec::new();
+        for (_, _, i) in m.owned.get(&c).into_iter().flatten() {
+            if let TagTarget::Component(d) = i.target {
+                let p = (d, with_refs(&i.ty, true));
+                if !placed.contains(&p) {
+                    placed.push(p);
+                }
+            }
+        }
+        let mut out = Arriving::new();
+        for (d, from) in placed {
+            for (ev, sends) in self.sent_out(m, d, memo, visiting) {
+                let to = out.entry(ev).or_default();
+                for (args, at, builtin) in sends {
+                    to.push(Send {
+                        from: from.clone(),
+                        args,
+                        at,
+                        builtin,
+                    });
+                }
             }
         }
         visiting.remove(&c);
@@ -148,251 +428,87 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// The custom events a placed `<d>` sends to its parent: its `emit`s and what it bubbles.
+    /// The events a placed `<d>` sends to its parent: its `emit`s, and what it bubbles (custom
+    /// events, and built-in ones, that arrive inside it).
     fn sent_out(
         &self,
+        m: &Markups,
         d: CompId,
-        memo: &mut BTreeMap<CompId, Events>,
+        memo: &mut BTreeMap<CompId, Arriving>,
         visiting: &mut BTreeSet<CompId>,
-    ) -> Events {
+    ) -> Sent {
         let comp = self.env.comp(d);
-        let mut out = Events::new();
+        let mut out = Sent::new();
         for e in &comp.emits {
             out.entry(e.event.clone())
                 .or_default()
-                .push((e.args.clone(), e.span));
+                .push((e.args.clone(), e.span, false));
         }
-        let bubbles: Vec<String> = comp.bubbles.iter().map(|(b, _)| b.clone()).collect();
+        let bubbles = comp.bubbles.clone();
         if !bubbles.is_empty() {
-            let inside = self.arriving(d, memo, visiting);
-            for b in bubbles {
+            let inside = self.arriving(m, d, memo, visiting);
+            for (b, span) in bubbles {
                 if let Some(s) = inside.get(&b) {
-                    out.entry(b).or_default().extend(s.iter().cloned());
+                    out.entry(b.clone())
+                        .or_default()
+                        .extend(s.iter().map(|s| (s.args.clone(), s.at, s.builtin)));
+                }
+                if ELEMENT_EVENTS.contains(&b.as_str()) && !self.own_sources(m, d, &b).is_empty() {
+                    let values = self.builtin_tys(&b);
+                    out.entry(b).or_default().push((values, span, true));
                 }
             }
         }
-        out
-    }
-
-    /// The elements a built-in event can come from when it arrives at `c`'s members (`on
-    /// talk`): each element of its markup with an `on:talk` binding (the event fires there and
-    /// bubbles out), each `<pickup>` for `pickup` (it fires without one), and what components
-    /// placed in it pass on with `bubble talk;`.
-    fn builtin_firers(
-        &self,
-        c: CompId,
-        bound: &BTreeMap<CompId, BTreeMap<String, Vec<Ty>>>,
-        memo: &mut BTreeMap<CompId, BTreeMap<String, Vec<Ty>>>,
-        visiting: &mut BTreeSet<CompId>,
-    ) -> BTreeMap<String, Vec<Ty>> {
-        if let Some(m) = memo.get(&c) {
-            return m.clone();
-        }
-        if !visiting.insert(c) {
-            return BTreeMap::new();
-        }
-        let mut out = bound.get(&c).cloned().unwrap_or_default();
-        let mut placed: BTreeSet<CompId> = BTreeSet::new();
-        for t in &self.tables {
-            for i in t.elements.values().filter(|i| i.owner == c) {
-                match i.target {
-                    TagTarget::Component(d) => {
-                        placed.insert(d);
-                    }
-                    TagTarget::Native(n) if self.env.comp(n).name == "pickup" => {
-                        out.entry("pickup".into()).or_default().push(i.ty.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for d in placed {
-            let bubbles: Vec<String> = self
-                .env
-                .comp(d)
-                .bubbles
-                .iter()
-                .map(|(b, _)| b.clone())
-                .collect();
-            if bubbles.iter().all(|b| !is_builtin_event(b)) {
-                continue;
-            }
-            let inside = self.builtin_firers(d, bound, memo, visiting);
-            for b in bubbles {
-                if let Some(ts) = inside.get(&b) {
-                    out.entry(b).or_default().extend(ts.iter().cloned());
-                }
-            }
-        }
-        visiting.remove(&c);
-        memo.insert(c, out.clone());
         out
     }
 
     pub(super) fn check_events(&mut self) {
+        let m = self.markups();
         let mut memo = BTreeMap::new();
         let comps = self.user_comps();
-        // Built-in events bound in markup (`on:talk`), by the component whose markup it is.
-        let mut bound: BTreeMap<CompId, BTreeMap<String, Vec<Ty>>> = BTreeMap::new();
-        for h in &self.pending_handlers {
-            if is_builtin_event(&h.event) {
-                bound
-                    .entry(h.element.owner)
-                    .or_default()
-                    .entry(h.event.clone())
-                    .or_default()
-                    .push(h.element.ty.clone());
-            }
-        }
-        let mut firer_memo = BTreeMap::new();
         for &c in &comps {
-            let sent = self.sent_out(c, &mut memo, &mut BTreeSet::new());
+            let sent = self.sent_out(&m, c, &mut memo, &mut BTreeSet::new());
             self.sends.insert(c, sent.into_keys().collect());
         }
         for &c in &comps {
-            let arr = self.arriving(c, &mut memo, &mut BTreeSet::new());
-            let firers = self.builtin_firers(c, &bound, &mut firer_memo, &mut BTreeSet::new());
+            let arr = self.arriving(&m, c, &mut memo, &mut BTreeSet::new());
             let comp = self.env.comp(c).clone();
             for on in &comp.ons {
-                // An element's own event runs only what is bound on the element (user,
-                // 2026-12-07: a member that is never called is an error). `pickup` goes outward.
-                // (One a component sends with `emit talk;` arrives like any custom event.)
-                let custom = arr.contains_key(&on.event);
-                if ELEMENT_EVENTS.contains(&on.event.as_str()) && on.event != "pickup" && !custom {
-                    self.error(
-                        Diagnostic::error(
-                            on.span,
-                            format!("`on {}` as a member never runs", on.event),
-                        )
-                        .note(format!(
-                            "`{0}` happens to one element and runs only what is bound there: `<lever on:{0}={{f}}/>`",
-                            on.event
-                        ))
-                        .note("members catch custom events (`emit`), `pickup`, and the broadcasts `start` and `join`"),
-                    );
-                    continue;
-                }
-                if is_builtin_event(&on.event) && !custom {
-                    let values = self.builtin_tys(&on.event);
-                    // The element param: every element the event can come from must fit it
-                    // (when none can, the handler never runs; any element type is accepted).
-                    // The elements that fire it are in the world: the param is a `ref T`.
-                    let from: Vec<Ty> = firers
-                        .get(&on.event)
-                        .map(|ts| {
-                            ts.iter()
-                                .map(|t| super::types::with_refs(t, true))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let elem_first = |q: &ParamSig| {
-                        !matches!(q.ty, Ty::Opt(_))
-                            && q.ty.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)))
-                            && from.iter().all(|t| self.env.fits(t, &q.ty))
-                    };
-                    if !Self::takes(&self.env, &on.params, Some(&elem_first), &values) {
-                        let element = match self.env.kind_tree.union_of(&from) {
-                            Some(t) => format!(
-                                "the element that fired it (here a `{}`)",
-                                self.env.show(&super::markup::map_elements(&t, |e| ElemTy {
-                                    el: None,
-                                    ..e.clone()
-                                }))
-                            ),
-                            None => "the element that fired it".to_string(),
-                        };
-                        let mut d = Diagnostic::error(
-                            on.span,
-                            format!("`on {}` doesn't take these params", on.event),
-                        )
-                        .note(self.allowed_note(&on.event, &element, &values));
-                        if let Some(q) = on.params.first()
-                            && let Some(n) = self.should_be_ref(q, &from)
-                        {
-                            d = d.note(n);
-                        }
-                        self.error(d);
-                    }
-                    continue;
-                }
-                match arr.get(&on.event) {
-                    Some(sends) => {
-                        // One emit can arrive along several paths; report it once.
-                        let mut seen: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
-                        for (args, span) in sends {
-                            if !seen.insert((span.file.0, span.start, span.end)) {
-                                continue;
-                            }
-                            if !Self::params_fit(&self.env, &on.params, args) {
-                                let got = self.show_types(args);
-                                let want = self.show_params(&on.params);
-                                self.error(
-                                    Diagnostic::error(on.span, format!("`on {}({want})` doesn't match what is emitted: `{}({got})`", on.event, on.event))
-                                        .label(*span, "emitted here"),
-                                );
-                            }
-                        }
-                    }
-                    None => {
-                        let known: Vec<String> = arr.keys().cloned().collect();
-                        let mut d = Diagnostic::error(
-                            on.span,
-                            format!(
-                                "no `{}` event can arrive at the markup of `{}`",
-                                on.event, comp.name
-                            ),
-                        );
-                        let mut all = known.clone();
-                        all.extend(
-                            ELEMENT_EVENTS
-                                .iter()
-                                .chain(&BROADCAST_EVENTS)
-                                .map(|s| s.to_string()),
-                        );
-                        if let Some(s) =
-                            suggest::did_you_mean(&on.event, all.iter().map(String::as_str))
-                        {
-                            d = d.note(s);
-                        }
-                        d = d.note(format!(
-                            "custom events that can arrive here: {}; an `emit` arrives where its component is placed, and passes further out only with `bubble`",
-                            suggest::list(&known, 20)
-                        ));
-                        self.error(d);
-                    }
-                }
+                self.check_on(&m, c, &arr, on);
             }
             for (b, span) in &comp.bubbles {
-                if ELEMENT_EVENTS.contains(&b.as_str()) && b != "pickup" && !arr.contains_key(b) {
-                    self.error(
-                        Diagnostic::error(*span, format!("`bubble {b}` does nothing"))
-                            .note(format!("`{b}` happens to one element and runs only what is bound there; only custom events and `pickup` go outward")),
-                    );
+                if BROADCAST_EVENTS.contains(&b.as_str())
+                    || arr.contains_key(b)
+                    || (ELEMENT_EVENTS.contains(&b.as_str())
+                        && !self.own_sources(&m, c, b).is_empty())
+                {
                     continue;
                 }
-                if !arr.contains_key(b) && !is_builtin_event(b) {
-                    let known: Vec<String> = arr.keys().cloned().collect();
-                    let mut d = Diagnostic::error(
-                        *span,
-                        format!(
-                            "`bubble {b}`: no `{b}` event can arrive from inside `{}`",
-                            comp.name
-                        ),
-                    );
-                    if let Some(s) = suggest::did_you_mean(b, known.iter().map(String::as_str)) {
-                        d = d.note(s);
-                    }
-                    self.error(d.note(format!(
-                        "events that can arrive here: {}",
-                        suggest::list(&known, 20)
-                    )));
+                let known: Vec<String> = arr.keys().cloned().collect();
+                let mut d = Diagnostic::error(
+                    *span,
+                    format!(
+                        "`bubble {b}`: no `{b}` event can arrive from inside `{}`",
+                        comp.name
+                    ),
+                );
+                if let Some(s) = suggest::did_you_mean(b, known.iter().map(String::as_str)) {
+                    d = d.note(s);
                 }
+                d = d.note(format!(
+                    "events that can arrive here: {}",
+                    suggest::list(&known, 20)
+                ));
+                if let Some(why) = builtin_why(b) {
+                    d = d.note(format!("nothing in its markup sends `{b}`: {why}"));
+                }
+                self.error(d);
             }
         }
         // on:x={f} bindings.
         let pending = std::mem::take(&mut self.pending_handlers);
         for h in pending {
-            self.check_handler(&h, &mut memo);
+            self.check_handler(&m, &h, &mut memo);
         }
         // Event names written as strings.
         let mut known: BTreeSet<String> = self
@@ -415,6 +531,123 @@ impl<'a> Checker<'a> {
                 }
                 self.error(d);
             }
+        }
+    }
+
+    /// An `on event` member of `c`: something must send the event to it, and its params must
+    /// fit every way it arrives: the element first if it takes one (the element the event
+    /// comes from, as `c`'s markup sees it), then a prefix of the event's values.
+    fn check_on(&mut self, m: &Markups, c: CompId, arr: &Arriving, on: &super::env::OnInfo) {
+        let ev = on.event.as_str();
+        let sends: &[Send] = arr.get(ev).map(Vec::as_slice).unwrap_or_default();
+        if BROADCAST_EVENTS.contains(&ev) && sends.is_empty() {
+            // Broadcasts come from no element: any element param is accepted.
+            let values = self.builtin_tys(ev);
+            let elem_first = |q: &ParamSig| {
+                !matches!(q.ty, Ty::Opt(_))
+                    && q.ty.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)))
+            };
+            if !Self::takes(&self.env, &on.params, Some(&elem_first), &values) {
+                let d = Diagnostic::error(on.span, format!("`on {ev}` doesn't take these params"))
+                    .note(self.allowed_note(ev, "the element that fired it", &values));
+                self.error(d);
+            }
+            return;
+        }
+        let own = if ELEMENT_EVENTS.contains(&ev) {
+            self.own_sources(m, c, ev)
+        } else {
+            Vec::new()
+        };
+        let name = self.env.comp(c).name.clone();
+        if sends.is_empty() && own.is_empty() {
+            let known: Vec<String> = arr.keys().cloned().collect();
+            let mut d = Diagnostic::error(
+                on.span,
+                format!("no `{ev}` event can arrive at the markup of `{name}`"),
+            );
+            let mut all = known.clone();
+            all.extend(
+                ELEMENT_EVENTS
+                    .iter()
+                    .chain(&BROADCAST_EVENTS)
+                    .map(|s| s.to_string()),
+            );
+            if !ELEMENT_EVENTS.contains(&ev)
+                && let Some(s) = suggest::did_you_mean(ev, all.iter().map(String::as_str))
+            {
+                d = d.note(s);
+            }
+            d = d.note(format!(
+                "custom events that can arrive here: {}; an `emit` arrives where its component is placed, and passes further out only with `bubble`",
+                suggest::list(&known, 20)
+            ));
+            if let Some(why) = builtin_why(ev) {
+                d = d.note(format!("nothing in its markup sends `{ev}`: {why}"));
+            }
+            self.error(d);
+            return;
+        }
+        if !own.is_empty() {
+            let values = self.builtin_tys(ev);
+            let elem_first = |q: &ParamSig| {
+                !matches!(q.ty, Ty::Opt(_))
+                    && q.ty.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)))
+                    && own.iter().all(|t| self.env.fits(t, &q.ty))
+            };
+            if !Self::takes(&self.env, &on.params, Some(&elem_first), &values) {
+                let element = match self.env.kind_tree.union_of(&own) {
+                    Some(t) => format!(
+                        "the element that fired it (here a `{}`)",
+                        self.env.show(&super::markup::map_elements(&t, |e| ElemTy {
+                            el: None,
+                            ..e.clone()
+                        }))
+                    ),
+                    None => "the element that fired it".to_string(),
+                };
+                let mut d =
+                    Diagnostic::error(on.span, format!("`on {ev}` doesn't take these params"))
+                        .note(self.allowed_note(ev, &element, &values));
+                if let Some(q) = on.params.first()
+                    && let Some(n) = self.should_be_ref(q, &own)
+                {
+                    d = d.note(n);
+                }
+                self.error(d);
+            }
+        }
+        // One emit can arrive along several paths; report it once.
+        let mut seen: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
+        for s in sends {
+            let elem_first = |q: &ParamSig| {
+                !matches!(q.ty, Ty::Opt(_))
+                    && q.ty.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)))
+                    && self.env.fits(&s.from, &q.ty)
+            };
+            if Self::takes(&self.env, &on.params, Some(&elem_first), &s.args)
+                || !seen.insert((s.at.file.0, s.at.start, s.at.end))
+            {
+                continue;
+            }
+            let got = self.show_types(&s.args);
+            let want = self.show_params(&on.params);
+            let (what, label) = if s.builtin {
+                ("passed on", "passed on here")
+            } else {
+                ("emitted", "emitted here")
+            };
+            self.error(
+                Diagnostic::error(
+                    on.span,
+                    format!("`on {ev}({want})` doesn't match what is {what}: `{ev}({got})`"),
+                )
+                .label(s.at, label)
+                .note(format!(
+                    "a handler takes the element it comes from (here a `{}`) or not, then any of the values from the start, in order",
+                    self.env.show(&s.from)
+                )),
+            );
         }
     }
 
@@ -446,23 +679,10 @@ impl<'a> Checker<'a> {
     /// The built-in element events an element of type `t` may send: those of any of its kinds
     /// (every one for an unknown type or a plain `Element`).
     fn builtin_events_of(&self, t: &Ty) -> Vec<&'static str> {
-        let alts = t.alternatives();
-        let generic = self.env.kind_id("Element");
-        let any = alts.is_empty()
-            || alts.iter().any(|a| match a {
-                Ty::Elem(e) => Some(e.kind) == generic,
-                _ => true,
-            });
         ELEMENT_EVENTS
             .iter()
             .copied()
-            .filter(|ev| {
-                any || alts.iter().any(|a| {
-                    matches!(a, Ty::Elem(e) if builtin_senders(ev).iter().any(|k| {
-                        self.env.kind_id(k).is_some_and(|k| self.env.kind_tree.is_sub(e.kind, k))
-                    }))
-                })
-            })
+            .filter(|ev| kinds_send(&self.env, t, ev, true))
             .collect()
     }
 
@@ -492,7 +712,7 @@ impl<'a> Checker<'a> {
             let shown: Vec<String> = builtin_values(event)
                 .iter()
                 .zip(values)
-                .map(|((n, _), t)| format!("{n}: {}", self.env.show(t)))
+                .map(|(n, t)| format!("{}: {}", n.0, self.env.show(t)))
                 .collect();
             s.push_str(&format!(
                 ", then any of `{event}`'s values from the start, in order: ({})",
@@ -516,46 +736,92 @@ impl<'a> Checker<'a> {
             .join(", ")
     }
 
-    fn check_handler(&mut self, h: &PendingHandler, memo: &mut BTreeMap<CompId, Events>) {
+    /// An `on:x={f}` binding: the element (or what is written inside it) must send `x`, and
+    /// `f` must take every way it arrives: the element it comes from first if it takes one
+    /// (the bound element, or one inside it whose event passes it), then a prefix of the
+    /// values.
+    fn check_handler(
+        &mut self,
+        m: &Markups,
+        h: &PendingHandler,
+        memo: &mut BTreeMap<CompId, Arriving>,
+    ) {
         // The element a handler takes is the one in the world: `fn try_light(lamp: ref Prop)`.
         let el_ty = super::types::with_refs(&h.element.ty, true);
-        let mut custom: Option<Vec<(Vec<Ty>, Span)>> = None;
+        // Custom events, and built-in ones passed on, from components: the element itself
+        // and those inside it.
+        let mut sends: Vec<Send> = Vec::new();
+        // The elements whose own built-in event reaches it.
+        let mut own: Vec<Ty> = Vec::new();
         let lenient = matches!(
             h.element.target,
             TagTarget::Placeholder(_) | TagTarget::Error
         );
+        let ev = h.event.as_str();
         if !lenient {
-            let mut sent = match h.element.target {
-                TagTarget::Component(d) => self.sent_out(d, memo, &mut BTreeSet::new()),
-                _ => Events::new(),
-            };
-            for d in &h.inside {
-                for (ev, s) in self.sent_out(*d, memo, &mut BTreeSet::new()) {
-                    sent.entry(ev).or_default().extend(s);
+            let inside: Vec<(NodeId, ElementInfo)> = h
+                .inside
+                .iter()
+                .filter_map(|n| self.element_info(h.file, *n).map(|i| (*n, i.clone())))
+                .collect();
+            for info in std::iter::once(&h.element).chain(inside.iter().map(|(_, i)| i)) {
+                if let TagTarget::Component(d) = info.target {
+                    let from = with_refs(&info.ty, true);
+                    for (args, at, builtin) in self
+                        .sent_out(m, d, memo, &mut BTreeSet::new())
+                        .remove(ev)
+                        .unwrap_or_default()
+                    {
+                        sends.push(Send {
+                            from: from.clone(),
+                            args,
+                            at,
+                            builtin,
+                        });
+                    }
+                }
+            }
+            if ELEMENT_EVENTS.contains(&ev) {
+                let firer = self.firer(&h.element);
+                if sends_own(&self.env, firer, &h.element.ty, ev, true) {
+                    own.push(el_ty.clone());
+                }
+                for (n, info) in &inside {
+                    let t = with_refs(&info.ty, true);
+                    if !own.contains(&t)
+                        && self.fires_inside(m, h.element.owner, (h.file, *n), info, ev)
+                    {
+                        own.push(t);
+                    }
                 }
             }
             let builtin = self.builtin_events_of(&h.element.ty);
-            let fires = if is_builtin_event(&h.event) {
-                builtin.contains(&h.event.as_str())
-            } else {
-                custom = sent.get(&h.event).cloned();
-                custom.is_some()
-            };
-            if !fires {
+            // A kind that holds what sends it (an area around a `<pickup>`) may bind it with
+            // nothing inside yet: the handler is checked against the element.
+            if own.is_empty() && builtin.contains(&ev) {
+                own.push(el_ty.clone());
+            }
+            if sends.is_empty() && own.is_empty() {
                 let mut known: Vec<String> = builtin.iter().map(|s| s.to_string()).collect();
-                known.extend(sent.keys().cloned());
+                for (_, info) in std::iter::once((h.node, h.element.clone())).chain(inside) {
+                    if let TagTarget::Component(d) = info.target {
+                        for e in self.sent_out(m, d, memo, &mut BTreeSet::new()).into_keys() {
+                            if !known.contains(&e) {
+                                known.push(e);
+                            }
+                        }
+                    }
+                }
                 let mut d = Diagnostic::error(
                     h.event_span,
                     format!("`<{}>` never sends `{}`", h.tag, h.event),
                 );
-                if BROADCAST_EVENTS.contains(&h.event.as_str()) {
+                if BROADCAST_EVENTS.contains(&ev) {
                     d = d.note(format!(
-                        "`{}` is sent to every component with an `on {}` member, not to an element",
-                        h.event, h.event
+                        "`{ev}` is sent to every component with an `on {ev}` member, not to an element"
                     ));
                 } else if !known.contains(&h.event)
-                    && let Some(s) =
-                        suggest::did_you_mean(&h.event, known.iter().map(String::as_str))
+                    && let Some(s) = suggest::did_you_mean(ev, known.iter().map(String::as_str))
                 {
                     d = d.note(s);
                 }
@@ -564,12 +830,14 @@ impl<'a> Checker<'a> {
                 } else {
                     format!("events it sends: {}", suggest::list(&known, 20))
                 });
-                if let Some(why) = builtin_why(&h.event) {
+                if let Some(why) = builtin_why(ev) {
                     d = d.note(why);
                 }
                 self.error(d);
                 return;
             }
+        } else {
+            own.push(el_ty.clone());
         }
         self.tab(h.file).handlers.insert(
             h.attr,
@@ -583,39 +851,52 @@ impl<'a> Checker<'a> {
         };
         let p = &sig.params;
         // The element param is never optional (`by: Entity?` is a value of `hurt`).
-        let elem_first = |q: &ParamSig| !matches!(q.ty, Ty::Opt(_)) && self.env.fits(&el_ty, &q.ty);
-        let el = Some(&elem_first as &dyn Fn(&ParamSig) -> bool);
-        let builtin = self.builtin_tys(&h.event);
-        let ok = match &custom {
-            None => Self::takes(&self.env, p, el, &builtin),
-            Some(sends) => sends
-                .iter()
-                .all(|(args, _)| Self::takes(&self.env, p, el, args)),
+        let env = &self.env;
+        let fits_all = |from: &[Ty], q: &ParamSig| {
+            !matches!(q.ty, Ty::Opt(_)) && from.iter().all(|t| env.fits(t, &q.ty))
         };
-        if ok {
+        let builtin = self.builtin_tys(ev);
+        let own_ok = own.is_empty() || {
+            let el = |q: &ParamSig| fits_all(&own, q);
+            Self::takes(env, p, Some(&el), &builtin)
+        };
+        let sends_ok = sends.iter().all(|s| {
+            let el = |q: &ParamSig| fits_all(std::slice::from_ref(&s.from), q);
+            Self::takes(env, p, Some(&el), &s.args)
+        });
+        if own_ok && sends_ok {
             return;
         }
         let name = self.fn_name(&h.func);
-        let el_shown = self.env.show(&el_ty);
-        let mut allowed = format!(
-            "no params, or one param that `<{}>` ({el_shown}) fits",
-            h.tag
-        );
-        if let Some(sends) = &custom
-            && let Some((args, _)) = sends.first()
-            && !args.is_empty()
+        let from: Vec<Ty> =
+            own.iter()
+                .chain(sends.iter().map(|s| &s.from))
+                .fold(Vec::new(), |mut v, t| {
+                    if !v.contains(t) {
+                        v.push(t.clone());
+                    }
+                    v
+                });
+        let el_shown = match self.env.kind_tree.union_of(&from) {
+            Some(t) => self.env.show(&t),
+            None => self.env.show(&el_ty),
+        };
+        let element = if from.len() == 1 && from[0] == el_ty {
+            format!("one param that `<{}>` ({el_shown}) fits", h.tag)
+        } else {
+            format!("one param that the element it comes from ({el_shown}) fits")
+        };
+        let mut allowed = format!("no params, or {element}");
+        if let Some(s) = sends.first()
+            && !s.args.is_empty()
         {
             allowed.push_str(&format!(
                 ", or the event's values ({}) from the start, optionally after the element",
-                self.show_types(args)
+                self.show_types(&s.args)
             ));
         }
-        if custom.is_none() && !builtin.is_empty() {
-            allowed = self.allowed_note(
-                &h.event,
-                &format!("one param that `<{}>` ({el_shown}) fits", h.tag),
-                &builtin,
-            );
+        if sends.is_empty() && !builtin.is_empty() {
+            allowed = self.allowed_note(ev, &element, &builtin);
             allowed = allowed.trim_start_matches("it takes ").to_string();
         }
         let mut d = Diagnostic::error(
@@ -628,7 +909,7 @@ impl<'a> Checker<'a> {
         .note(format!("it is `{}`", self.show_sig(&name, &sig)))
         .note(format!("a handler takes {allowed}"));
         if let Some(q) = p.first()
-            && let Some(n) = self.should_be_ref(q, std::slice::from_ref(&el_ty))
+            && let Some(n) = self.should_be_ref(q, &from)
         {
             d = d.note(n);
         }
