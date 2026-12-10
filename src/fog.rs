@@ -30,8 +30,8 @@ use crate::world::{BlockPos, World};
 /// How many steps above clear a `fog` or `dark` value is rounded to. Eight: the experiment's
 /// light fog to its heavy one in steps of about a fifth less distance each, which the client's
 /// blending (about 20 blocks) makes hard to tell apart one from the next as it rolls in, while
-/// the biomes a map needs stay few (one per base biome and pair of steps that can happen: 80 for
-/// an area whose fog and dark both follow the state).
+/// the biomes a map needs stay few (one per base biome and pair of steps that can happen: at most
+/// 80, for an area whose fog and dark both compute with a runtime number).
 pub const STEPS: u8 = 8;
 
 /// Blocks of fog below an area's lowest ground.
@@ -60,11 +60,13 @@ pub fn step_range(k: u8) -> (Option<i32>, Option<i32>) {
 pub enum Level {
     /// Known when the map is compiled: its step.
     Fixed(u8),
-    /// Follows the state: the value, where it is written, and its step in the initial world.
+    /// Follows the state: the value, where it is written, its step in the initial world, and
+    /// every step it can be at ([`reachable_steps`]).
     Follows {
         value: Value,
         span: Span,
         initial: u8,
+        steps: Vec<u8>,
     },
 }
 
@@ -80,7 +82,7 @@ impl Level {
     fn reachable(&self) -> Vec<u8> {
         match self {
             Level::Fixed(k) => vec![*k],
-            Level::Follows { .. } => (0..=STEPS).collect(),
+            Level::Follows { steps, .. } => steps.clone(),
         }
     }
 }
@@ -95,6 +97,8 @@ pub struct FogArea {
     /// Its box (x and z count).
     pub min: BlockPos,
     pub max: BlockPos,
+    /// Every (fog, dark) pair of steps it can show ([`pairs`]).
+    pairs: Vec<(u8, u8)>,
 }
 
 impl FogArea {
@@ -108,15 +112,51 @@ impl FogArea {
     }
 
     /// Every (fog, dark) pair of steps it can show.
-    fn reachable(&self) -> Vec<(u8, u8)> {
-        let mut out = Vec::new();
-        for f in self.fog.reachable() {
-            for d in self.dark.reachable() {
-                out.push((f, d));
+    fn reachable(&self) -> &[(u8, u8)] {
+        &self.pairs
+    }
+}
+
+/// Every (fog, dark) pair of steps an area can show: where both values only choose between values
+/// known when compiled, the pairs their combinations give together (`fog` and `dark` reading the
+/// same `cleansed` make two pairs, not four); else every pair of each one's steps.
+fn pairs(fog: &Level, dark: &Level, initial: &Initial) -> Vec<(u8, u8)> {
+    let mut d = crate::reactive::Decisions::default();
+    let mut decided = true;
+    for l in [fog, dark] {
+        if let Level::Follows { value, .. } = l {
+            decided &= d.value(value, initial).is_ok();
+        }
+    }
+    let at = |l: &Level, init: &Initial| match l {
+        Level::Fixed(k) => Some(*k),
+        Level::Follows { value, .. } => hundredths(&init.value(value)).map(step),
+    };
+    if decided && d.numbers.is_empty() && d.combos() <= crate::reactive::MAX_COMBOS {
+        let mut out = BTreeSet::new();
+        for combo in 0..d.combos() {
+            let forced = initial.forced(&d, combo);
+            match (at(fog, &forced), at(dark, &forced)) {
+                (Some(f), Some(k)) => {
+                    out.insert((f, k));
+                }
+                _ => {
+                    out.clear();
+                    break;
+                }
             }
         }
-        out
+        if !out.is_empty() {
+            return out.into_iter().collect();
+        }
     }
+    let mut out = Vec::new();
+    for f in fog.reachable() {
+        for k in dark.reachable() {
+            out.push((f, k));
+        }
+    }
+    out
 }
 
 /// The areas of the initial world with fog or darkness (a value that follows the state, or a
@@ -133,6 +173,7 @@ pub fn areas(layout: &Layout<'_>, initial: &Initial) -> (Vec<FogArea>, Vec<Diagn
         if matches!((&fog, &dark), (Level::Fixed(0), Level::Fixed(0))) {
             continue;
         }
+        let pairs = pairs(&fog, &dark, initial);
         out.push(FogArea {
             path: p.path.clone(),
             span: p.inst.span,
@@ -140,9 +181,35 @@ pub fn areas(layout: &Layout<'_>, initial: &Initial) -> (Vec<FogArea>, Vec<Diagn
             dark,
             min: p.min,
             max: p.max(),
+            pairs,
         });
     }
     (out, diags)
+}
+
+/// The steps a value that follows the state can be at: where it only chooses between values known
+/// when compiled (`if cleansed { 0.0 } else { 0.75 }`, at most [`crate::reactive::MAX_COMBOS`]
+/// combinations of choices), the steps of those values; else (it computes with a runtime number,
+/// `murk / 8.0`) every step. Only these get biomes.
+fn reachable_steps(v: &Value, initial: &Initial) -> Vec<u8> {
+    let mut d = crate::reactive::Decisions::default();
+    let all = || (0..=STEPS).collect();
+    if d.value(v, initial).is_err()
+        || !d.numbers.is_empty()
+        || d.combos() > crate::reactive::MAX_COMBOS
+    {
+        return all();
+    }
+    let mut steps = BTreeSet::new();
+    for combo in 0..d.combos() {
+        match hundredths(&initial.forced(&d, combo).value(v)) {
+            Some(h) => {
+                steps.insert(step(h));
+            }
+            None => return all(),
+        }
+    }
+    steps.into_iter().collect()
 }
 
 /// A value in hundredths, if it is a number.
@@ -164,6 +231,7 @@ fn level(inst: &Instance, name: &str, initial: &Initial, diags: &mut Vec<Diagnos
             value: a.value.clone(),
             span,
             initial: hundredths(&initial.value(&a.value)).map_or(0, step),
+            steps: reachable_steps(&a.value, initial),
         },
         v => {
             let h = hundredths(v).unwrap_or(0);

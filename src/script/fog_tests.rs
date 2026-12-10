@@ -263,3 +263,26 @@ fn an_area_inside_keeps_its_own_fog() {
         name(at("/outer"))
     );
 }
+
+#[test]
+fn a_fog_that_chooses_between_values_gets_only_their_biomes() {
+    // Both read `lit`: two pairs of steps, (6, 4) and (0, 0), so one biome per base.
+    let c = build(&map(
+        "fog={if lit { 0.0 } else { 0.75 }} dark={if lit { 0.0 } else { 0.5 }}",
+        "state lit: bool = false;\n    fn light() { lit = true; }",
+    ));
+    let ids: Vec<String> = c.pack.biomes().map(|(id, _)| id.to_string()).collect();
+    assert_eq!(ids.len(), c.pack.biome_tags().count(), "{ids:?}");
+    assert!(ids.iter().all(|i| i.ends_with("/f6_d4")), "{ids:?}");
+    // Built in the gloom, and lifted by the state.
+    let base = c.report.fog[0]
+        .2
+        .trim_start_matches("minecraft:")
+        .to_string();
+    let ps = pieces(&c);
+    let all: Vec<[i32; 6]> = ps.iter().flatten().copied().collect();
+    let mut s = sim(&c);
+    s.call("m:m/light", None);
+    s.run_ticks(ps.len() as u64);
+    assert_eq!(painted(&s, &all), Some(format!("minecraft:{base}")));
+}

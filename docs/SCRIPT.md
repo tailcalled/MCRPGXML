@@ -1444,8 +1444,10 @@ rounded to one of **8 steps** above clear (`fog::step`: `round(clamp(v, 0, 1) * 
 
 The fog runs from the experiment's light fog (16-96) to its heavy one (2-24), which the user saw in the game, each
 step a fifth or so nearer than the last; `dark` never changes the fog's distances. Eight steps: fewer would show as
-jumps when the fog rolls in a step at a time, more would multiply the biomes (an area whose fog and dark both follow
-the state needs 80 per base biome). **Unverified in a client**: the dark column (chosen; the experiment matched the
+jumps when the fog rolls in a step at a time, more would multiply the biomes. Only the pairs of steps an area can show get one
+(`fog::pairs`): a value that chooses between values known when compiled (`if cleansed { 0.0 } else { 0.75 }`) can show
+only those (`fog` and `dark` reading the same state, together), one that computes with a runtime number
+(`murk / 8.0`) any step, so fog and dark that both do need 80 per base biome. **Unverified in a client**: the dark column (chosen; the experiment matched the
 sky to the fog instead) and how steps 2 to 7 look.
 
 **Which blocks.** An area paints the 4x4 biome columns its box overlaps, from 8 blocks under its lowest ground to
