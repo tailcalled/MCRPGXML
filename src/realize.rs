@@ -1537,7 +1537,8 @@ pub fn riders<'t>(initial: &Initial, inst: &'t Instance) -> Vec<&'t Instance> {
 }
 
 /// The tag on an entity written riding another (an entity element's entity child): the
-/// runtime removes it when its vehicle dies or is gone (`sys/ent/riders`).
+/// runtime removes it with its vehicle when it removes that (a reactive `{% if %}`, a spawner's
+/// sweep); a vehicle that dies leaves it standing (docs/SCRIPT.md, "Riders").
 pub fn rider_tag(ns: &str) -> String {
     format!("{ns}.rider")
 }

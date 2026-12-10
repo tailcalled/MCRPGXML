@@ -1113,8 +1113,8 @@ waits saves it on its frame), and `shade` means `@e[tag=...] if score @s <ns>.ei
 Naming a template anywhere else is a warning. Every command on an entity runs `as` it, `at` it
 (`execute as <entity> at @s run ...`), so effects play where it is *now*.
 
-**Events.** Handlers of `tick` and `spawn` run *as the entity* (a handler that waits runs on
-its frame, as the server); `player` means nobody there: player-only commands do nothing, and
+**Events.** Handlers of `tick` and `spawn` run *as the entity* (a handler that waits runs as
+its frame, the marker holding the call: `frames.rs`, `<fn>.go`); `player` means nobody there: player-only commands do nothing, and
 inventory checks find nothing, except `player.holds`, which looks at the hands of whoever runs
 it (a mob's own, in a handler that doesn't wait; the script probe relies on that to check a
 villager's main hand). Handlers of `hurt` and `death` run **as the attacker if it is a
@@ -1197,13 +1197,13 @@ at that moment (`execute as <e> at @s as <x> run tp @s ~ ~ ~`, or `rotate @s fac
 happens if it isn't there any more. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
 (dialogue to players within 32 blocks of it); a speaker that isn't loaded is heard by nobody.
 `party.near(x, r)` is the players within `r` blocks of `x` (an entity's position now, else the
-element's middle): `.say`, `.title`, `.effect` and `.size()` take it as their receiver.
+element's middle): `.say`, `.title`, `.effect`, `.clear_effect` and `.size()` take it as their receiver.
 `party.size()` is how many players are online (`execute if entity @a`, whose result is the
 count). `party.inside(x)` is the players inside `x`'s box (a room, a floor, an area; the region
 poll tags them `<ns>.in.<element>`, and checks `x`'s box from then on): `.size()`, and `.say`,
-`.title`, `.effect` as a receiver; a reactive value reading it follows players entering and
+`.title`, `.effect`, `.clear_effect` as a receiver; a reactive value reading it follows players entering and
 leaving ("Reactive sources"). `party.effect(...)`
-gives every player an effect. `party.any(near: x, within: r, holding: item)` is whether such a
+gives every player an effect, and `party.clear_effect(id)` takes that one off (`effect clear <players> <id>`). `party.any(near: x, within: r, holding: item)` is whether such a
 player (holding the item in either hand) is there.
 
 **Only what is written** (user, 2026-11-29: no implicit effects from handlers). `ai={false}`
@@ -1278,24 +1278,36 @@ the text goes up from there).
 An **entity among an entity's children rides it** (`realize::riders`, `Passengers` in its data):
 it moves with it, and the game puts it on top (for a mob, over its head). Only a text display can
 ride yet (a checker error otherwise, and a build error for a component's use), and a rider has no
-handlers yet (an error; a warning for a component's root). Riders carry `<ns>.rider`, and
-`sys/ent/riders` (every 10 ticks, `entities::RIDER_TICKS`) runs `sys/ent/rider` as each: it stays
-while `execute on vehicle unless data entity @s {Health:0.0f}` holds (a dying mob keeps its
-riders for its 20 ticks, with `Health` 0), else it is killed: a name goes when its mob dies or is
-removed, not when its corpse vanishes. A rider's re-applied fields are written on the riders of
+handlers yet (an error; a warning for a component's root). Riders carry `<ns>.rider`.
+**A mob that dies leaves its riders standing** (the game drops them where it is removed, 20 ticks
+after its death), and nothing in the runtime watches for that (user, 2026-12-10: too situational
+for the engine): the map says so in the mob's `on:death` handler with `x.remove_riders()`
+(`execute <x> on passengers if entity @s[tag=<ns>.rider] run kill @s`: `on passengers` reaches
+the riders of a dying mob, which `@e` doesn't find; the watch marker, which has no rider tag,
+stays). What the runtime removes itself goes with its riders: `version::commands::remove_tagged`
+(a reactive `{% if %}`'s apply, a spawner's sweep, `spawn_near`'s mobs of a case gone) kills the
+rider-tagged passengers of what it removes, after the `tp` that took them along. A rider's
+re-applied fields are written on the riders of
 an entity born from a spawner or `spawn_near` (`Compiler::reapply_riders`, `execute on passengers
 if entity @s[tag=<rider>]`), after a reactive `{% if %}` summons its vehicle, and by the usual
 `rupdate`/`rapply` (by its element tag, waiting for its vehicle's cell to load).
-The lamplighter's shades: an invisible husk, `<text_display text={true_name} shown={seen}
-background={false}/>` riding it, `seen` set by its `on:tick` handler while a player near it
-holds the lens. `seen` is per component instance: per spawner slot, which has one mob at a time;
-all the mobs one `spawn_near` call site makes share it.
-Their particles come from the same `on:tick` handler, every 15 ticks. Every few ticks would look
-denser, but in a handler `particles(shade, ...)` finds the mob again through its watch marker
-(`as @e[type=marker,tag=...] if score @s eid = ... on vehicle`, two selector scans a line) even
-though the handler already runs as it: with every shade of the map alive the timer test's peak
-went from 186 to 263 commands a tick at 5 ticks (its budget is 200), 196 at 15. Naming the
-handler's own entity `@s` would make it cheap (not done).
+The lamplighter's shades: an invisible husk with `<text_display text={if seen { <text><aqua>
+{true_name}</aqua></text> } else { <text><gray>"Murk Shade"</gray></text> }} background={false}/>`
+riding it, `seen` set by its `on:tick` handler while a player near it holds the lens, and
+`shade.remove_riders()` in its `on:death`. `seen` is per component instance: per spawner slot,
+which has one mob at a time; all the mobs one `spawn_near` call site makes share it.
+Their murk comes from the same `on:tick` handler, every 15 ticks: `squid_ink` (black; still at
+speed 0, sinking a little in air, about a second) 16 a call, `large_smoke` (rises, lingers
+longer) 6, and 3 `soul_fire_flame` at the chest. Density comes from the counts, not the
+interval: one `particle` command costs the server the same with 20 as with 3, while each
+`particles(shade, ...)` finds the mob again through its watch marker (`as @e[type=marker,tag=...]
+if score @s eid = ... on vehicle`, two selector scans a line) though the handler already runs as
+it: with every shade of the map alive, the timer test's peak was 263 commands a tick at 5 ticks
+(its budget is 200), 196 at 15 (the first round). Naming the handler's own entity `@s` would make it cheap
+(shelved, user). The handler also takes the hunger a husk's blow gives off the players within 8
+blocks (`party.near(shade, 8).clear_effect("hunger")`: `effect clear`): the language has no event
+for "this mob hit a player", and the shade's own tick runs only where shades are, wherever the map
+puts them.
 
 ## Spawners
 
@@ -2576,7 +2588,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
   # still, unhurtable, as written); found (scheduled after Pip's lines), he teleports into Pip's
   # house (`{box:pips_house}` from the build report); Bram and Nell (the Last Wick's keeper,
   # behind its counter) trade; the shades'
-  # spawners have spawned; the Foreman's `wake()` sets his maximum health from the party's size
+  # spawners have spawned, each shade under its "Murk Shade" label; the Foreman's `wake()` sets his maximum health from the party's size
   # (set low first, so the check sees it change) and heals him; the finale from the console: the
   # lamp room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to
   # phase 2, and its death is noticed.
@@ -2595,6 +2607,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
       --expect 'if data entity @e[type=minecraft:villager,name="Pip",limit=1] {NoAI:1b,Invulnerable:1b}' \
       --expect 'if score #barmax last_lamplighter.var matches 12000' \
       --expect 'if entity @e[type=minecraft:husk,name="Murk Shade"]' \
+      --expect 'if entity @e[type=minecraft:text_display,tag=last_lamplighter.rider,nbt={text:{extra:[{text:"Murk Shade",color:"gray"}]}}]' \
       --expect 'if data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] {Health:40.0f}' \
       --expect 'unless data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] {NoAI:1b}' \
       --expect 'if data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]' \
@@ -2624,6 +2637,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
       --expect 'if score #last_lamplighter/map/mirefen/marsh/area/mire_chapel/chapel/building/floor/nave/room/murk_shade/if.shown last_lamplighter.state matches 1' \
       --expect 'unless entity @e[tag=last_lamplighter.sp.last_lamplighter.map.mirefen.marsh.area.mire_chapel.chapel.building.floor.nave.room.murk_shade.if.case1.spawner]' \
       --expect 'unless entity @e[type=minecraft:husk,name="Murk Shade",{box:mire_chapel}]' \
+      --expect 'unless entity @e[type=minecraft:text_display,tag=last_lamplighter.rider,{box:mire_chapel}]' \
       --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds' \
       --run 'execute store success score #locked0 last_lamplighter.var if data block {pos:oswins_chest} lock' \
       --run 'scoreboard players set #last_lamplighter/map/emberwick/area/hill/village/area/chandlery/building/floor/workshop/room/oswins_chest.lock last_lamplighter.state 0' \
@@ -2640,7 +2654,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
   # flowers and lights the lamps along its road; three valves drain the Great
   # Hall; the beacon burns. The village's shrine, lit from the start, stays lit (lamp and braziers). The Mirefen's
   # shrine is lit 100 ticks in, once the chapel's three shades have spawned (`.n` is 3): lifting
-  # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet
+  # the gloom removes them all, and none is left in the chapel, nor any of their labels. Pip lies on his bed (his feet
   # are in the bed block, 9/16 up). Last (100+ ticks after the drain): every block of the hall
   # shows the drained look, whole states included: the steps not waterlogged, no water left.
   # Oswin's chest is built locked; its lock's writer with the score at 0 (what Mira's "We're going

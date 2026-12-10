@@ -31,7 +31,7 @@ it came from. Remove items when they're done (the commit message says so).
 - **Riders beyond text displays** (shades rework, 2026-12-09; awaiting the user's word on the design): an entity among an
   entity's children rides it, but only a `<text_display>` can yet, without handlers (a "not yet" error). A mob riding a mob
   (a jockey) needs its own watch marker (`hurt`/`death`), ids at birth (handlers of one of many), click boxes that follow,
-  and a rule for what happens when its vehicle dies (a display goes with it; a mob would dismount).
+  (a vehicle's death leaves its riders: user, 2026-12-10; the map removes them in `on:death` with `remove_riders()`).
 - **`on join` can run before boot** (found 2026-12-05 with the first-load fix): the join script is part of `player/place`,
   which isn't gated on boot, so a player joining in the first ticks after a server start (2 ticks; 14 on a new world) runs
   `on join` before `when`s and frames are there. Gating it as it is would skip the join for good; it needs the join queued

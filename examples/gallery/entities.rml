@@ -190,7 +190,8 @@ component moods() {
 
 // Look for: a line of text hanging over the yard, turning to face you, that says whether the ghost
 // is seen; an invisible ghost you know only by its glimmer, whose name rides it, without a plate
-// and through walls, while the lever says so; and a second ghost whose name goes when it dies.
+// and through walls, while the lever says so; and a second ghost whose death handler takes its
+// name away (a mob's death leaves what rides it standing).
 // Smoke: run function gallery:gallery/map/creatures/area/floating_text/look
 // Smoke: run kill @e[type=minecraft:allay,name="Doomed ghost"]
 // Smoke: expect if data entity @e[type=minecraft:allay,name="Ghost",limit=1] Passengers[{id:"minecraft:text_display",view_range:1.0f,see_through:1b,background:0}]
@@ -200,7 +201,7 @@ component moods() {
 // Smoke: expect unless entity @e[type=minecraft:text_display,tag=gallery.e.gallery.map.creatures.area.floating_text.exhibit.area.allay.text_display]
 component floating_text() {
     <exhibit title="Words in the air" file="entities.rml"
-             shows="Text that floats: on its own over the ground, or riding a creature as its name. It follows the state, and goes when its creature dies."
+             shows="Text that floats: on its own over the ground, or riding a creature as its name. It follows the state; the creature's death handler removes it (remove_riders)."
              todo="Walk round the words in the air. Pull the lever: the ghost's name shows, even through the wall. Strike the other ghost down.">
         <text_display text={<text>"The ghost is "{% if seen %}<green>"seen"</green>{% else %}<gray>"hidden"</gray>{% endif %}</text>}
                       scale={1.5}/>
@@ -212,7 +213,7 @@ component floating_text() {
                 <text_display text={<text><aqua>"Old Tom"</aqua></text>} shown={seen} see_through background={false}/>
             </allay>
         </cottage>
-        <allay name="Doomed ghost" ai={false} silent max_health={2}>
+        <allay name="Doomed ghost" ai={false} silent max_health={2} on:death={fade}>
             <text_display text="Doomed"/>
         </allay>
     </exhibit>
@@ -226,6 +227,12 @@ component floating_text() {
 
     fn glimmer(ghost: ref Entity) {
         particles(ghost, "end_rod", count: 1, spread: 0.2);
+    }
+
+    // Without this its name would stay hanging where it fell.
+    fn fade(ghost: ref Entity) {
+        ghost.remove_riders();
+        particles(ghost, "soul", count: 8, spread: 0.3);
     }
 }
 
@@ -336,7 +343,7 @@ component fights() {
 component spawners() {
     <exhibit title="They come back" file="entities.rml"
              shows="A spawner has a place for each of its monsters and fills it again two seconds after they fall: with what the state asks for by then."
-             todo="Fell the stray. Raise the alarm and fell it again: a vindicator comes in its place.">
+             todo="Fell the stray. Raise the alarm and fell it again: a vindicator comes in its place. A husk's blow leaves you hungry until you fell it.">
         <labelled text="An iron sword"><chest><iron_sword/><shield/></chest></labelled>
         <labelled text="Alarm!"><lever on:use={raise}/></labelled>
         <labelled text="The alarm is raised"><bulb lit={alarm}/></labelled>
@@ -380,6 +387,8 @@ component spawners() {
     fn mourn(m: ref Entity) {
         lost += 1;
         particles(m, "soul", count: 5);
+        // The hunger its blows gave goes with it (`effect clear`).
+        party.near(m, 8).clear_effect("hunger");
         player?.actionbar("{lost} fallen, {born} risen.");
     }
 

@@ -156,7 +156,10 @@ impl<'a> Compiler<'a> {
             _ => (String::new(), cmd::ALL_PLAYERS.to_string()),
         };
         if matches!(recv, Some(V::Near(..) | V::Inside(..)))
-            && !matches!(name, "Party.say" | "Party.title" | "Party.effect")
+            && !matches!(
+                name,
+                "Party.say" | "Party.title" | "Party.effect" | "Party.clear_effect"
+            )
         {
             return Err(Unsup::new(span, format!("`{name}` on a group of players")));
         }
@@ -189,6 +192,12 @@ impl<'a> Compiler<'a> {
                         cmd::effect_give(&party, &id, ticks, amp, false)
                     )],
                 );
+                Ok(())
+            }
+            "Party.clear_effect" => {
+                let id_e = need(0, "effect")?;
+                let id = self.registry_id(b, id_e, RegistryKind::Effect)?;
+                run(b, vec![format!("{wrap}{}", cmd::effect_clear(&party, &id))]);
                 Ok(())
             }
             "spawn_near" => {
@@ -562,6 +571,18 @@ impl<'a> Compiler<'a> {
             "Entity.wake" => {
                 let lines = self.wake_cmds(r);
                 run(b, lines);
+                Ok(())
+            }
+            "Entity.remove_riders" => {
+                // Its riders as written (a name over it), not the markers the runtime puts
+                // there; `on passengers` reaches them while it dies, `@e` wouldn't.
+                let l = format!(
+                    "execute {} on passengers if entity @s[tag={}] run {}",
+                    self.ent_context(r),
+                    crate::realize::rider_tag(&self.names.ns),
+                    cmd::kill_self()
+                );
+                run(b, vec![l]);
                 Ok(())
             }
             "Entity.effect" => {
