@@ -24,6 +24,10 @@ use crate::syntax::source::Span;
 use crate::version::commands as cmd;
 use crate::world::BlockPos;
 
+/// `.locked` on something that isn't a container, where only the script compiler sees it (the
+/// checker reports the elements it knows, by name).
+pub const NOT_A_CONTAINER: &str = "`.locked` of something that isn't a container: only a container itself (`<chest>`, `<barrel>`, a shulker box...) has a lock, not an element that holds one; give the container a `ref` (`<chest ref=\"box\">`) and write `box.locked`";
+
 impl Compiler<'_> {
     /// The containers at or under `p` (in tree order): their element and block.
     pub fn containers_of(&self, p: &Path) -> Vec<(Path, BlockPos)> {
@@ -64,21 +68,23 @@ impl Compiler<'_> {
         }
     }
 
-    /// The lock score of the container the element at `p` is, or is the only one in.
+    /// The lock score of the container the element at `p` is (itself, or a component rooted in
+    /// one): never a container it merely holds (user, 2026-12-08). The checker reports this where
+    /// it knows the element; this catches the rest (a `ref Prop` param, `x.children`).
     fn lock_score(&mut self, p: &Path, span: Span) -> Result<Holder, Unsup> {
-        match self.containers_of(p).as_slice() {
-            [(q, at)] => Ok(self.lock_known(q, *at)),
-            [] => Err(Unsup::new(
-                span,
-                "`.locked` of something without a container",
-            )),
-            found => Err(Unsup::new(
-                span,
-                format!(
-                    "`.locked` of something with {} containers: name the one meant",
-                    found.len()
-                ),
-            )),
+        let mut q = p.clone();
+        // Through components to the element they are (bounded: a tree is finite, 64 is plenty).
+        for _ in 0..64 {
+            match self.tree.node(&q) {
+                Some(n) if matches!(n.kind, Kind::Component { .. }) && n.children.len() == 1 => {
+                    q = n.children[0].path.clone();
+                }
+                _ => break,
+            }
+        }
+        match self.containers_of(&q).into_iter().find(|(c, _)| *c == q) {
+            Some((q, at)) => Ok(self.lock_known(&q, at)),
+            None => Err(Unsup::wrong(span, NOT_A_CONTAINER)),
         }
     }
 

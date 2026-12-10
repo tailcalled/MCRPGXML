@@ -401,8 +401,23 @@ fn a_block_without_the_state_says_who_has_it() {
             "fn f() { x.locked = 1; }",
             "expected `bool`",
         ),
+        // Only a container's own: not an element holding one, even exactly one (user, 2026-12-08).
+        (
+            "<group ref=\"x\"><chest/></group>",
+            "fn f() { x.locked = false; }",
+            "`<group>` isn't a container: `locked` is a container's own",
+        ),
+        (
+            "<vault ref=\"x\"/>",
+            "state n: int = 0; when x.locked { n = 1; }",
+            "give the container itself a `ref` (`<chest ref=\"box\">`) and write `box.locked`",
+        ),
     ] {
-        let c = check_str(&(map(members, markup) + "component knob() -> Prop { <lever/> }"));
+        let c = check_str(
+            &(map(members, markup)
+                + "component knob() -> Prop { <lever/> }
+component vault() -> Prop { <group><chest/></group> }"),
+        );
         let shown = c.program.render_diagnostics();
         assert!(c.errors() == 1 && shown.contains(want), "{want}:\n{shown}");
     }

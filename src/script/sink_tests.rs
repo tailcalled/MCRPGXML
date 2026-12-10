@@ -774,6 +774,51 @@ fn locked_containers_open_by_assignment_and_follow_the_state() {
     assert!(s.locked.contains(&at(barrel)), "the value didn't change");
 }
 
+/// `.locked` is a container's own, never that of an element holding one (user, 2026-12-08):
+/// through a `ref Prop` param, where the checker can't see what it gets, the script compiler
+/// says so, as an error; the container itself, or a component rooted in one, works.
+#[test]
+fn locked_through_a_param_is_only_a_containers_own() {
+    let src = |given: &str| {
+        format!(
+            "{}component opener(box: ref Prop) -> Prop {{
+    <stone_button on:use={{go}}/>
+    fn go() {{ box.locked = false; }}
+}}
+component coffer() -> Prop {{ <chest locked/> }}
+",
+            map(&format!(
+                "<group ref=\"held\"><chest locked/></group><chest ref=\"own\" locked/><coffer ref=\"rooted\"/>
+                 <opener box={{{given}}}/>"
+            ))
+        )
+    };
+    for ok in ["own", "rooted"] {
+        build(&src(ok));
+    }
+    let checked = check_str(&src("held"));
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let errs = match compile(&checked, 0) {
+        Ok(c) => c.diagnostics,
+        Err(d) => d,
+    };
+    let shown: String = errs
+        .iter()
+        .map(|d| d.render(&checked.program.sources))
+        .collect();
+    assert!(
+        errs.iter().any(|d| d.is_error())
+            && shown.contains("`.locked` of something that isn't a container")
+            && shown.contains("write `box.locked`"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn more_looks_than_the_budget_is_an_error() {
     let src = map(

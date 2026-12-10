@@ -167,6 +167,10 @@ impl<'a> Compiler<'a> {
 
     /// A reactive value whose reads can't be lowered: the error (it can't follow them).
     pub(super) fn unwatchable(&mut self, span: Span, u: &super::Unsup) {
+        if u.wrong {
+            self.diags.push(Diagnostic::error(u.span, u.what.clone()));
+            return;
+        }
         self.diags.push(Blocked::from_unsup(span, u).diagnostic());
     }
 

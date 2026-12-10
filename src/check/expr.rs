@@ -2841,6 +2841,18 @@ impl<'a> Checker<'a> {
         }
         let errors = self.diags.len();
         let t = self.member_of(sc, &bt, m, Some(e.id));
+        // A `<group>`'s type is its children's, so the element it is isn't in it: what the
+        // name before the dot names is.
+        if self.diags.len() == errors
+            && matches!(
+                self.tables[sc.file.0 as usize].names.get(&e.id),
+                Some(NameRef::Native(n)) if super::fields::is_block_field(n)
+            )
+            && let Some(et) = one_element(&bt).filter(|et| et.el.is_none())
+            && let Some(r) = self.named_element(sc.file, base)
+        {
+            self.has_block_state(&Ty::Elem(ElemTy { el: Some(r), ..et }), m);
+        }
         if self.diags.len() > errors
             && let Some(n) = flow::plain_name(base)
         {
@@ -3243,6 +3255,23 @@ impl<'a> Checker<'a> {
         );
         self.record(file, node, NameRef::Placeholder);
         Ty::Unknown
+    }
+
+    /// The element written in markup that `base` names, already resolved: a `ref`, an `#id`,
+    /// or an element named inside another (`#biscuit.find`). `None` for anything else.
+    fn named_element(&self, file: FileId, base: &Expr) -> Option<ElementRef> {
+        match self.tables[file.0 as usize].names.get(&base.id)? {
+            NameRef::Ref(c, name) => Some(self.env.comp(*c).refs.get(name)?.el),
+            NameRef::Id(id) => Some(self.ids.get(id)?.0),
+            NameRef::Inner(r, name) => {
+                let (_, el) = self.inner_refs(*r).into_iter().find(|(k, _)| k == name)?;
+                Some(ElementRef {
+                    file: r.file,
+                    node: el.id,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// The elements with a `ref` that the author wrote inside element `r`'s markup (its
