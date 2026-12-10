@@ -62,3 +62,9 @@ pub fn summon() {
 ```
 At runtime the mobs already carry the element's tag, so `len` and `for` are one selector each.
 
+
+## When it is built (note, 2026-12-10)
+
+Replace `Entity.remove_riders()` (added as a stand-in for the murk shades' labels) with `ref` plus `.actor`: e.g.
+`if label.actor != none { label.actor.kill(); }` in the mob's `on:death` (user, 2026-12-10). Handlers may then take the
+firing element (`ref`) or its live body (`Actor`).
